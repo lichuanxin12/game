@@ -7,27 +7,27 @@ const InteractableView = preload("res://scripts/world/Interactable.gd")
 const ROOM_RECT := Rect2(Vector2(0, 0), Vector2(1320, 880))
 const WALK_RECT := Rect2(Vector2(96, 132), Vector2(1128, 640))
 const PLAYER_SPEED := 275.0
-const WOOD_CHEST_OPEN := preload("res://assets/vendor/superpowers/medieval-fantasy/items/wood-chest-open.png")
-const WOOD_CHEST_CLOSED := preload("res://assets/vendor/superpowers/medieval-fantasy/items/wood-chest-close.png")
-const BARREL_TEXTURE := preload("res://assets/vendor/superpowers/medieval-fantasy/items/barrel.png")
-const CRATE_TEXTURE := preload("res://assets/vendor/superpowers/medieval-fantasy/items/crate.png")
-const FOOD_SHEET := preload("res://assets/vendor/superpowers/medieval-fantasy/items/food-&-potion/food.png")
-const OTHER_ITEMS_SHEET := preload("res://assets/vendor/superpowers/medieval-fantasy/items/other.png")
-const GOLD_CUP_TEXTURE := preload("res://assets/vendor/superpowers/medieval-fantasy/items/gold-&-gem/gold-cup.png")
-const GOLD_TEXTURE := preload("res://assets/vendor/superpowers/medieval-fantasy/items/gold-&-gem/gold.png")
-const GEM_TEXTURE := preload("res://assets/vendor/superpowers/medieval-fantasy/items/gold-&-gem/gem-1.png")
-const WEAPON_SHEET := preload("res://assets/vendor/superpowers/medieval-fantasy/items/weapon/weapon.png")
-const CHARACTER_SHEET := preload("res://assets/vendor/superpowers/medieval-fantasy/characters/0-characters.png")
+const WOOD_CHEST_OPEN_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/wood-chest-open.png"
+const WOOD_CHEST_CLOSED_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/wood-chest-close.png"
+const BARREL_TEXTURE_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/barrel.png"
+const CRATE_TEXTURE_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/crate.png"
+const FOOD_SHEET_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/food-&-potion/food.png"
+const OTHER_ITEMS_SHEET_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/other.png"
+const GOLD_CUP_TEXTURE_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/gold-&-gem/gold-cup.png"
+const GOLD_TEXTURE_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/gold-&-gem/gold.png"
+const GEM_TEXTURE_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/gold-&-gem/gem-1.png"
+const WEAPON_SHEET_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/weapon/weapon.png"
+const CHARACTER_SHEET_PATH := "res://assets/vendor/superpowers/medieval-fantasy/characters/0-characters.png"
 const CALCIUM_INTERIOR_PATH := "res://assets/vendor/calciumtrice/medieval_tileset_interior.png"
 const LPC_WOODSHOP_PATH := "res://assets/vendor/lpc_woodshop/lpc-woodshop/woodshop.png"
 const LPC_LIGHTS_PATH := "res://assets/vendor/lpc_castle_lights.png"
-const ROOM_TEXTURE := preload("res://assets/vendor/tiny_wizard/art/room.png")
-const TW_NORMAL_CHEST := preload("res://assets/vendor/tiny_wizard/props/chests/normal_chest_closed.png")
-const TW_GOLD_CHEST := preload("res://assets/vendor/tiny_wizard/props/chests/gold_chest_closed.png")
-const TW_UP_DOOR := preload("res://assets/vendor/tiny_wizard/props/doors/up_door.png")
-const TW_DOWN_DOOR := preload("res://assets/vendor/tiny_wizard/props/doors/down_door.png")
-const TW_COIN := preload("res://assets/vendor/tiny_wizard/props/items/coin.png")
-const TW_KEY := preload("res://assets/vendor/tiny_wizard/props/items/key.png")
+const ROOM_TEXTURE_PATH := "res://assets/vendor/tiny_wizard/art/room.png"
+const TW_NORMAL_CHEST_PATH := "res://assets/vendor/tiny_wizard/props/chests/normal_chest_closed.png"
+const TW_GOLD_CHEST_PATH := "res://assets/vendor/tiny_wizard/props/chests/gold_chest_closed.png"
+const TW_UP_DOOR_PATH := "res://assets/vendor/tiny_wizard/props/doors/up_door.png"
+const TW_DOWN_DOOR_PATH := "res://assets/vendor/tiny_wizard/props/doors/down_door.png"
+const TW_COIN_PATH := "res://assets/vendor/tiny_wizard/props/items/coin.png"
+const TW_KEY_PATH := "res://assets/vendor/tiny_wizard/props/items/key.png"
 const EMOTE_SLEEP_PATH := "res://assets/vendor/kenney_emotes_pack/PNG/Pixel/Style 1/emote_sleep.png"
 const EMOTE_SLEEPS_PATH := "res://assets/vendor/kenney_emotes_pack/PNG/Pixel/Style 1/emote_sleeps.png"
 const CALCIUM_DINING_REGION := Rect2(96, 160, 96, 48)
@@ -53,9 +53,27 @@ var interactable_layer := Node2D.new()
 var world_tint := CanvasModulate.new()
 var title_label := Label.new()
 var subtitle_label := Label.new()
+var WOOD_CHEST_OPEN: Texture2D
+var WOOD_CHEST_CLOSED: Texture2D
+var BARREL_TEXTURE: Texture2D
+var CRATE_TEXTURE: Texture2D
+var FOOD_SHEET: Texture2D
+var OTHER_ITEMS_SHEET: Texture2D
+var GOLD_CUP_TEXTURE: Texture2D
+var GOLD_TEXTURE: Texture2D
+var GEM_TEXTURE: Texture2D
+var WEAPON_SHEET: Texture2D
+var CHARACTER_SHEET: Texture2D
 var calcium_interior: Texture2D
 var woodshop_texture: Texture2D
 var lights_texture: Texture2D
+var ROOM_TEXTURE: Texture2D
+var TW_NORMAL_CHEST: Texture2D
+var TW_GOLD_CHEST: Texture2D
+var TW_UP_DOOR: Texture2D
+var TW_DOWN_DOOR: Texture2D
+var TW_COIN: Texture2D
+var TW_KEY: Texture2D
 var emote_sleep_texture: Texture2D
 var emote_sleeps_texture: Texture2D
 
@@ -75,9 +93,27 @@ var room_caption := "屋里还有温度。"
 
 
 func _ready() -> void:
+	WOOD_CHEST_OPEN = _load_runtime_texture(WOOD_CHEST_OPEN_PATH)
+	WOOD_CHEST_CLOSED = _load_runtime_texture(WOOD_CHEST_CLOSED_PATH)
+	BARREL_TEXTURE = _load_runtime_texture(BARREL_TEXTURE_PATH)
+	CRATE_TEXTURE = _load_runtime_texture(CRATE_TEXTURE_PATH)
+	FOOD_SHEET = _load_runtime_texture(FOOD_SHEET_PATH)
+	OTHER_ITEMS_SHEET = _load_runtime_texture(OTHER_ITEMS_SHEET_PATH)
+	GOLD_CUP_TEXTURE = _load_runtime_texture(GOLD_CUP_TEXTURE_PATH)
+	GOLD_TEXTURE = _load_runtime_texture(GOLD_TEXTURE_PATH)
+	GEM_TEXTURE = _load_runtime_texture(GEM_TEXTURE_PATH)
+	WEAPON_SHEET = _load_runtime_texture(WEAPON_SHEET_PATH)
+	CHARACTER_SHEET = _load_runtime_texture(CHARACTER_SHEET_PATH)
 	calcium_interior = _load_runtime_texture(CALCIUM_INTERIOR_PATH)
 	woodshop_texture = _load_runtime_texture(LPC_WOODSHOP_PATH)
 	lights_texture = _load_runtime_texture(LPC_LIGHTS_PATH)
+	ROOM_TEXTURE = _load_runtime_texture(ROOM_TEXTURE_PATH)
+	TW_NORMAL_CHEST = _load_runtime_texture(TW_NORMAL_CHEST_PATH)
+	TW_GOLD_CHEST = _load_runtime_texture(TW_GOLD_CHEST_PATH)
+	TW_UP_DOOR = _load_runtime_texture(TW_UP_DOOR_PATH)
+	TW_DOWN_DOOR = _load_runtime_texture(TW_DOWN_DOOR_PATH)
+	TW_COIN = _load_runtime_texture(TW_COIN_PATH)
+	TW_KEY = _load_runtime_texture(TW_KEY_PATH)
 	emote_sleep_texture = _load_runtime_texture(EMOTE_SLEEP_PATH)
 	emote_sleeps_texture = _load_runtime_texture(EMOTE_SLEEPS_PATH)
 	add_child(world_tint)

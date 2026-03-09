@@ -27,6 +27,8 @@ const NPC_AUTO_TALK_RADIUS := 96.0
 const BASE_WINDOW_SIZE := Vector2i(1600, 980)
 const WINDOW_SAFE_MARGIN := Vector2i(160, 120)
 const MIN_WINDOW_SCALE := 0.55
+const SHOW_GAME_UI := false
+const SHOW_NPCS := false
 const DIRECT_TALK_RADIUS := 54.0
 const HOUSE_ENTRY_RADIUS := 30.0
 const BACKEND_RETRY_MSEC := 5000
@@ -151,6 +153,8 @@ func _ready() -> void:
 	npc_layer.y_sort_enabled = true
 	interactable_layer.z_index = -2
 	ui_layer.add_child(ui_root)
+	ui_layer.visible = SHOW_GAME_UI
+	npc_layer.visible = SHOW_NPCS
 	backdrop.scale = Vector2.ONE * WORLD_VISUAL_SCALE
 	ambient.scale = Vector2.ONE * WORLD_VISUAL_SCALE
 	foreground.scale = Vector2.ONE * WORLD_VISUAL_SCALE
@@ -240,11 +244,13 @@ func _process(delta: float) -> void:
 		_move_player(delta)
 		_update_world_camera(delta)
 		_update_current_interactable()
-		_update_npc_attention()
-		_maybe_trigger_proactive_npc_talk(delta)
-	_refresh_interaction_badge()
-	_update_subtitles()
-	if not interior_mode:
+		if SHOW_NPCS:
+			_update_npc_attention()
+			_maybe_trigger_proactive_npc_talk(delta)
+	if SHOW_GAME_UI:
+		_refresh_interaction_badge()
+		_update_subtitles()
+	if SHOW_GAME_UI and not interior_mode:
 		_update_minimap()
 	if Input.is_action_just_pressed("interact"):
 		_trigger_primary_interaction()
@@ -275,6 +281,8 @@ func _exit_tree() -> void:
 
 
 func _build_world_labels() -> void:
+	if not SHOW_GAME_UI:
+		return
 	for district_name in DISTRICT_RECTS.keys():
 		var title := Label.new()
 		title.text = district_name
@@ -951,10 +959,15 @@ func _move_player(delta: float) -> void:
 	last_move_input = input_vector
 	player.set_movement_direction(input_vector)
 	var world_size := WORLD_RECT.size * WORLD_VISUAL_SCALE
-	player.position = Vector2(
+	var attempted_position := Vector2(
 		clampf(player.position.x + input_vector.x * PLAYER_SPEED * delta, 0.0, world_size.x),
 		clampf(player.position.y + input_vector.y * PLAYER_SPEED * delta, 0.0, world_size.y)
 	)
+	var logical_attempt := attempted_position / WORLD_VISUAL_SCALE
+	if WorldLayout.is_walkable_point(logical_attempt):
+		player.position = attempted_position
+		return
+	player.position = WorldLayout.snap_to_walkable(logical_attempt) * WORLD_VISUAL_SCALE
 
 
 func _update_world_camera(delta: float) -> void:
@@ -2158,6 +2171,13 @@ func _load_music_stream(path: String) -> AudioStream:
 
 
 func _refresh_npcs() -> void:
+	if not SHOW_NPCS:
+		for npc_id in npc_views.keys():
+			var hidden_view: NPCView = npc_views[npc_id]
+			if is_instance_valid(hidden_view):
+				hidden_view.queue_free()
+		npc_views.clear()
+		return
 	var npc_array: Array = GameState.get_npcs()
 	var seen: Dictionary = {}
 	for data in npc_array:
@@ -2341,6 +2361,8 @@ func _update_district_labels(districts: Array) -> void:
 
 
 func _update_subtitles() -> void:
+	if not SHOW_GAME_UI:
+		return
 	if interior_mode:
 		if current_interactable != null:
 			subtitle_label.text = "%s：%s\n%s" % [
@@ -2382,19 +2404,21 @@ func _update_subtitles() -> void:
 
 
 func _update_minimap() -> void:
+	if not SHOW_GAME_UI:
+		return
 	minimap.visible = not interior_mode
 	if interior_mode:
 		return
 	minimap.update_snapshot(GameState.snapshot, player.position, interactables, _current_district_for_position(player.position))
 
 
-func _get_nearby_npcs(limit: int) -> Array:
-	if interior_mode:
+func _get_nearby_npcs(limit: int, radius: float = 126.0 * WORLD_VISUAL_SCALE) -> Array:
+	if interior_mode or not SHOW_NPCS:
 		return []
 	var ranked: Array = []
 	for view in npc_views.values():
 		var distance := player.position.distance_to(view.position)
-		if distance <= 126.0 * WORLD_VISUAL_SCALE:
+		if distance <= radius:
 			ranked.append({
 				"id": view.get_npc_id(),
 				"name": view.name_label.text,
@@ -3043,12 +3067,13 @@ func _apply_visibility_modes() -> void:
 	backdrop.visible = not interior_mode
 	ambient.visible = not interior_mode
 	interactable_layer.visible = not interior_mode
-	npc_layer.visible = not interior_mode
+	npc_layer.visible = SHOW_NPCS and not interior_mode
 	player.visible = not interior_mode
 	foreground.visible = not inspection_mode and not interior_mode
 	backdrop.set_process(not interior_mode)
 	ambient.set_process(not interior_mode)
 	foreground.set_process(not inspection_mode and not interior_mode)
+	ui_layer.visible = SHOW_GAME_UI
 	var ui_panels_visible := ledger_ui_visible and not inspection_mode
 	var compact_visible := not ledger_ui_visible and not inspection_mode
 	for node in optional_ui_nodes:
