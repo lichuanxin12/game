@@ -24,6 +24,9 @@ const DISTRICT_RECTS := WorldLayout.DISTRICT_RECTS
 const NEWS_TICKER_SECONDS := 5.5
 const NPC_AUTO_TALK_SECONDS := 12.0
 const NPC_AUTO_TALK_RADIUS := 96.0
+const BASE_WINDOW_SIZE := Vector2i(1600, 980)
+const WINDOW_SAFE_MARGIN := Vector2i(160, 120)
+const MIN_WINDOW_SCALE := 0.55
 
 var player := PlayerView.new()
 var world_tint := CanvasModulate.new()
@@ -118,6 +121,7 @@ var modal_tween: Tween
 
 func _ready() -> void:
 	Engine.max_fps = 60
+	_configure_window_for_local_display()
 	add_child(world_tint)
 	add_child(backdrop)
 	add_child(ambient)
@@ -188,6 +192,29 @@ func _ready() -> void:
 
 	_attempt_service_autostart()
 	_poll_world_state()
+
+
+func _configure_window_for_local_display() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var screen_index := DisplayServer.window_get_current_screen()
+	var usable_rect := DisplayServer.screen_get_usable_rect(screen_index)
+	if usable_rect.size.x <= 0 or usable_rect.size.y <= 0:
+		return
+	var max_window_size := Vector2i(
+		max(usable_rect.size.x - WINDOW_SAFE_MARGIN.x, 640),
+		max(usable_rect.size.y - WINDOW_SAFE_MARGIN.y, 480)
+	)
+	var width_scale := float(max_window_size.x) / float(BASE_WINDOW_SIZE.x)
+	var height_scale := float(max_window_size.y) / float(BASE_WINDOW_SIZE.y)
+	var scale := clampf(minf(width_scale, height_scale), MIN_WINDOW_SCALE, 1.0)
+	var target_size := Vector2i(
+		int(round(BASE_WINDOW_SIZE.x * scale)),
+		int(round(BASE_WINDOW_SIZE.y * scale))
+	)
+	DisplayServer.window_set_size(target_size)
+	var centered_position := usable_rect.position + (usable_rect.size - target_size) / 2
+	DisplayServer.window_set_position(centered_position)
 
 
 func _process(delta: float) -> void:
