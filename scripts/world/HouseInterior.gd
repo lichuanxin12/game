@@ -37,6 +37,39 @@ const CUSTOM_ROOM_TEXTURES := {
 	"slum_10": "res://assets/interiors/slum.png",
 	"slum_house": "res://assets/interiors/slum.png",
 }
+const CUSTOM_ROOM_WALK_MASK_TEXTURES := {
+	"news_center_1": "res://assets/interiors/walk_masks/news_center.png",
+	"factory_2": "res://assets/interiors/walk_masks/factory.png",
+	"factory_house": "res://assets/interiors/walk_masks/factory.png",
+	"food_market_3": "res://assets/interiors/walk_masks/food_market.png",
+	"food_market_4": "res://assets/interiors/walk_masks/food_market.png",
+	"bookstore_5": "res://assets/interiors/walk_masks/bookstore.png",
+	"stock_exchange_6": "res://assets/interiors/walk_masks/stock_exchange.png",
+	"stock_exchange": "res://assets/interiors/walk_masks/stock_exchange.png",
+	"capitalist_mansion_7": "res://assets/interiors/walk_masks/capitalist_mansion.png",
+	"bar_8": "res://assets/interiors/walk_masks/bar.png",
+	"slum_9": "res://assets/interiors/walk_masks/slum.png",
+	"slum_10": "res://assets/interiors/walk_masks/slum.png",
+	"slum_house": "res://assets/interiors/walk_masks/slum.png",
+}
+const CUSTOM_ROOM_WALK_MASK_SOURCE_RECTS := {
+	"news_center_1": Rect2(1272, 1978, 2004, 562),
+	"factory_2": Rect2(36, 1642, 1920, 1015),
+	"factory_house": Rect2(36, 1642, 1920, 1015),
+	"food_market_3": Rect2(1334, 1538, 1921, 1144),
+	"food_market_4": Rect2(1334, 1538, 1921, 1144),
+	"bookstore_5": Rect2(1398, 1420, 1921, 1278),
+	"stock_exchange_6": Rect2(622, 1478, 1922, 1152),
+	"stock_exchange": Rect2(622, 1478, 1922, 1152),
+	"capitalist_mansion_7": Rect2(1228, 1800, 1920, 664),
+	"bar_8": Rect2(1462, 2118, 1921, 586),
+	"slum_9": Rect2(672, 1884, 1918, 814),
+	"slum_10": Rect2(672, 1884, 1918, 814),
+	"slum_house": Rect2(672, 1884, 1918, 814),
+}
+const CUSTOM_ROOM_FRAME_RECT := Rect2(56, 56, 1208, 768)
+const STOCK_EXCHANGE_FRAME_RECT := Rect2(54, 84, 1212, 720)
+const ROOM_WALK_MASK_ALPHA_THRESHOLD := 0.08
 const ROOM_TEXTURE_PATH := "res://assets/vendor/tiny_wizard/art/room.png"
 const TW_NORMAL_CHEST_PATH := "res://assets/vendor/tiny_wizard/props/chests/normal_chest_closed.png"
 const TW_GOLD_CHEST_PATH := "res://assets/vendor/tiny_wizard/props/chests/gold_chest_closed.png"
@@ -85,6 +118,8 @@ var woodshop_texture: Texture2D
 var lights_texture: Texture2D
 var stock_exchange_interior: Texture2D
 var custom_room_texture: Texture2D
+var custom_room_walk_mask_texture: Texture2D
+var custom_room_walk_mask_image: Image
 var ROOM_TEXTURE: Texture2D
 var TW_NORMAL_CHEST: Texture2D
 var TW_GOLD_CHEST: Texture2D
@@ -163,11 +198,21 @@ func _ready() -> void:
 	queue_redraw()
 
 
-func _load_runtime_texture(path: String) -> Texture2D:
+func _load_runtime_image(path: String, warn_on_fail: bool = true) -> Image:
+	if path.is_empty():
+		return null
 	var image := Image.new()
 	var error := image.load(ProjectSettings.globalize_path(path))
 	if error != OK:
-		push_warning("Failed to load runtime texture: %s" % path)
+		if warn_on_fail:
+			push_warning("Failed to load runtime texture: %s" % path)
+		return null
+	return image
+
+
+func _load_runtime_texture(path: String) -> Texture2D:
+	var image := _load_runtime_image(path)
+	if image == null:
 		return null
 	return ImageTexture.create_from_image(image)
 
@@ -194,6 +239,8 @@ func _exit_tree() -> void:
 	lights_texture = null
 	stock_exchange_interior = null
 	custom_room_texture = null
+	custom_room_walk_mask_texture = null
+	custom_room_walk_mask_image = null
 	ROOM_TEXTURE = null
 	TW_NORMAL_CHEST = null
 	TW_GOLD_CHEST = null
@@ -224,11 +271,15 @@ func enter_house(data: Dictionary) -> void:
 	house_theme = _theme_for_house(house_data)
 	house_layout = _layout_for_house(house_data)
 	custom_room_texture = _load_runtime_texture(_custom_room_texture_path_for_house(_scene_house_id()))
+	custom_room_walk_mask_image = _load_runtime_image(_custom_room_walk_mask_path_for_house(_scene_house_id()), false)
+	custom_room_walk_mask_texture = null
+	if custom_room_walk_mask_image != null:
+		custom_room_walk_mask_texture = ImageTexture.create_from_image(custom_room_walk_mask_image)
 	title_label.text = str(house_data.get("title", "屋内"))
-	room_player.position = Vector2(
+	room_player.position = _spawn_position_for_room(Vector2(
 		float(house_layout.get("entry_x", 664.0)),
 		float(house_layout.get("entry_y", 674.0))
-	)
+	))
 	_rebuild_interactables()
 	_refresh_caption()
 	queue_redraw()
@@ -265,9 +316,8 @@ func tick(delta: float) -> void:
 	pulse_time += delta
 	var input_vector := Input.get_vector("move_left", "move_right", "move_up", "move_down")
 	room_player.set_movement_direction(input_vector)
-	room_player.position += input_vector * PLAYER_SPEED * delta
-	room_player.position.x = clamp(room_player.position.x, WALK_RECT.position.x, WALK_RECT.end.x)
-	room_player.position.y = clamp(room_player.position.y, WALK_RECT.position.y, WALK_RECT.end.y)
+	var desired_position := room_player.position + input_vector * PLAYER_SPEED * delta
+	room_player.position = _resolve_room_motion(room_player.position, desired_position)
 	_update_current_interactable()
 	queue_redraw()
 
@@ -370,14 +420,151 @@ func _custom_room_texture_path_for_house(house_id: String) -> String:
 	return str(CUSTOM_ROOM_TEXTURES.get(house_id, ""))
 
 
+func _custom_room_walk_mask_path_for_house(house_id: String) -> String:
+	return str(CUSTOM_ROOM_WALK_MASK_TEXTURES.get(house_id, ""))
+
+
+func _custom_room_walk_mask_source_rect_for_house(house_id: String) -> Rect2:
+	return CUSTOM_ROOM_WALK_MASK_SOURCE_RECTS.get(house_id, Rect2())
+
+
 func _has_custom_room_scene() -> bool:
 	return custom_room_texture != null
+
+
+func _has_room_walk_mask() -> bool:
+	return custom_room_walk_mask_image != null
+
+
+func _current_room_base_texture() -> Texture2D:
+	if custom_room_texture != null:
+		return custom_room_texture
+	if _scene_house_id() == "stock_exchange":
+		return stock_exchange_interior
+	return null
+
+
+func _room_frame_rect() -> Rect2:
+	if _scene_house_id() == "stock_exchange":
+		return STOCK_EXCHANGE_FRAME_RECT
+	return CUSTOM_ROOM_FRAME_RECT
+
+
+func _room_walk_mask_dest_rect() -> Rect2:
+	var base_texture := _current_room_base_texture()
+	var source_rect := _custom_room_walk_mask_source_rect_for_house(_scene_house_id())
+	if base_texture == null or source_rect.size.x <= 0.0 or source_rect.size.y <= 0.0:
+		return _room_frame_rect()
+	var frame_rect := _room_frame_rect()
+	var scale_x := frame_rect.size.x / float(base_texture.get_width())
+	var scale_y := frame_rect.size.y / float(base_texture.get_height())
+	return Rect2(
+		frame_rect.position + Vector2(source_rect.position.x * scale_x, source_rect.position.y * scale_y),
+		Vector2(source_rect.size.x * scale_x, source_rect.size.y * scale_y)
+	)
+
+
+func _clamp_to_room_bounds(pos: Vector2) -> Vector2:
+	if _has_room_walk_mask():
+		var frame_rect := _room_walk_mask_dest_rect().grow(-2.0)
+		return Vector2(
+			clampf(pos.x, frame_rect.position.x, frame_rect.end.x),
+			clampf(pos.y, frame_rect.position.y, frame_rect.end.y)
+		)
+	return Vector2(
+		clampf(pos.x, WALK_RECT.position.x, WALK_RECT.end.x),
+		clampf(pos.y, WALK_RECT.position.y, WALK_RECT.end.y)
+	)
+
+
+func _spawn_position_for_room(pos: Vector2) -> Vector2:
+	var clamped := _clamp_to_room_bounds(pos)
+	if not _has_room_walk_mask():
+		return clamped
+	return _snap_to_room_walk_mask(clamped)
+
+
+func _resolve_room_motion(current: Vector2, desired: Vector2) -> Vector2:
+	var clamped_desired := _clamp_to_room_bounds(desired)
+	if not _has_room_walk_mask():
+		return clamped_desired
+	for candidate in [
+		clamped_desired,
+		_clamp_to_room_bounds(Vector2(clamped_desired.x, current.y)),
+		_clamp_to_room_bounds(Vector2(current.x, clamped_desired.y))
+	]:
+		if _is_point_on_room_walk_mask(candidate):
+			return candidate
+	if _is_point_on_room_walk_mask(current):
+		return current
+	return _snap_to_room_walk_mask(current)
+
+
+func _is_point_on_room_walk_mask(pos: Vector2) -> bool:
+	if custom_room_walk_mask_image == null:
+		return false
+	var frame_rect := _room_walk_mask_dest_rect()
+	if not frame_rect.has_point(pos):
+		return false
+	var uv := Vector2(
+		(pos.x - frame_rect.position.x) / frame_rect.size.x,
+		(pos.y - frame_rect.position.y) / frame_rect.size.y
+	)
+	var px := int(clampf(roundf(uv.x * float(custom_room_walk_mask_image.get_width() - 1)), 0.0, float(custom_room_walk_mask_image.get_width() - 1)))
+	var py := int(clampf(roundf(uv.y * float(custom_room_walk_mask_image.get_height() - 1)), 0.0, float(custom_room_walk_mask_image.get_height() - 1)))
+	return custom_room_walk_mask_image.get_pixel(px, py).a >= ROOM_WALK_MASK_ALPHA_THRESHOLD
+
+
+func _snap_to_room_walk_mask(pos: Vector2) -> Vector2:
+	var clamped := _clamp_to_room_bounds(pos)
+	if not _has_room_walk_mask():
+		return clamped
+	if _is_point_on_room_walk_mask(clamped):
+		return clamped
+	var best_point := clamped
+	var best_distance := INF
+	var frame_rect := _room_walk_mask_dest_rect().grow(-2.0)
+	var max_radius := int(maxf(frame_rect.size.x, frame_rect.size.y))
+	for radius in range(12, max_radius + 1, 12):
+		var sample_count := 16 if radius <= 96 else 28
+		for index in range(sample_count):
+			var angle := TAU * float(index) / float(sample_count)
+			var sample := clamped + Vector2(cos(angle), sin(angle)) * float(radius)
+			sample = _clamp_to_room_bounds(sample)
+			if not _is_point_on_room_walk_mask(sample):
+				continue
+			var distance := pos.distance_squared_to(sample)
+			if distance < best_distance:
+				best_distance = distance
+				best_point = sample
+		if best_distance < INF:
+			return best_point
+	var fallback_best := clamped
+	var fallback_distance := INF
+	for step_y in range(0, 96):
+		var y := frame_rect.position.y + frame_rect.size.y * float(step_y) / 95.0
+		for step_x in range(0, 140):
+			var x := frame_rect.position.x + frame_rect.size.x * float(step_x) / 139.0
+			var sample := Vector2(x, y)
+			if not _is_point_on_room_walk_mask(sample):
+				continue
+			var distance := pos.distance_squared_to(sample)
+			if distance < fallback_distance:
+				fallback_distance = distance
+				fallback_best = sample
+	return fallback_best
 
 
 func _spawn_interactable_rows(items: Array) -> void:
 	for item in items:
 		var node := InteractableView.new()
 		node.configure(item)
+		var position := Vector2(float(item.get("x", 0.0)), float(item.get("y", 0.0)))
+		if _has_room_walk_mask() and not _is_point_on_room_walk_mask(position):
+			var snapped_position := _snap_to_room_walk_mask(position)
+			if position.distance_to(snapped_position) <= 180.0:
+				position = snapped_position
+		node.position = position
 		interactable_layer.add_child(node)
 		interactables.append(node)
 
@@ -517,26 +704,32 @@ func _draw() -> void:
 
 func _draw_custom_room_scene() -> void:
 	draw_rect(ROOM_RECT, Color("0f1014"), true)
-	var frame_rect := Rect2(56, 56, 1208, 768)
+	var frame_rect := CUSTOM_ROOM_FRAME_RECT
 	draw_rect(frame_rect.grow(8.0), Color(0, 0, 0, 0.28), true)
+	draw_rect(frame_rect, Color("181a20"), true)
 	if custom_room_texture != null:
 		_draw_scaled_texture(custom_room_texture, frame_rect, Color(1, 1, 1, 0.98))
 	else:
 		draw_rect(frame_rect, Color("2d2f36"), true)
+	if custom_room_walk_mask_texture != null:
+		_draw_scaled_texture(custom_room_walk_mask_texture, _room_walk_mask_dest_rect(), Color(1, 1, 1, 0.98))
 	draw_rect(frame_rect, Color(1, 1, 1, 0.04), false, 3.0)
 	draw_rect(Rect2(56, 810, 1208, 30), Color(0, 0, 0, 0.26), true)
 
 
 func _draw_stock_exchange_scene() -> void:
 	draw_rect(ROOM_RECT, Color("0f1218"), true)
-	var frame_rect := Rect2(54, 84, 1212, 720)
+	var frame_rect := STOCK_EXCHANGE_FRAME_RECT
 	draw_rect(frame_rect, Color("10151d"), true)
-	if stock_exchange_interior != null:
-		_draw_scaled_texture(stock_exchange_interior, frame_rect, Color(1, 1, 1, 0.98))
+	var base_texture := custom_room_texture if custom_room_texture != null else stock_exchange_interior
+	if base_texture != null:
+		_draw_scaled_texture(base_texture, frame_rect, Color(1, 1, 1, 0.98))
 	else:
 		draw_rect(frame_rect, Color("2b3442"), true)
 		draw_rect(Rect2(120, 118, 1080, 220), Color("415269"), true)
 		draw_rect(Rect2(120, 350, 1080, 392), Color("273240"), true)
+	if custom_room_walk_mask_texture != null:
+		_draw_scaled_texture(custom_room_walk_mask_texture, _room_walk_mask_dest_rect(), Color(1, 1, 1, 0.98))
 	draw_rect(frame_rect, Color(0, 0, 0, 0.18), false, 6.0)
 	draw_rect(Rect2(54, 84, 1212, 76), Color(0.03, 0.04, 0.06, 0.44), true)
 	draw_rect(Rect2(54, 740, 1212, 64), Color(0.03, 0.04, 0.06, 0.48), true)

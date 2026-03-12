@@ -1443,6 +1443,9 @@ func _open_interactable_actions() -> void:
 func _trigger_primary_interaction() -> void:
 	var payload := _default_payload_for_current_context()
 	if payload.is_empty():
+		if not interior_mode and current_interactable != null and current_interactable.kind == "house" and not ledger_ui_visible:
+			GameState.add_toast("靠近门口后按 F 进入 %s。" % current_interactable.title)
+			return
 		if ledger_ui_visible:
 			_open_interactable_actions()
 		else:
@@ -1470,6 +1473,8 @@ func _default_payload_for_current_context() -> Dictionary:
 				}
 			}
 	if current_interactable != null:
+		if current_interactable.kind == "house":
+			return {}
 		return _default_payload_for_interactable(current_interactable)
 	return {}
 
