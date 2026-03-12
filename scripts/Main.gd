@@ -130,10 +130,12 @@ var compact_hud_label := RichTextLabel.new()
 var market_flash_label := RichTextLabel.new()
 var news_ticker_label := RichTextLabel.new()
 var interaction_badge_label := Label.new()
+var house_entry_label := Label.new()
 var inspect_badge := Label.new()
 var hud_badge := Label.new()
 var minimap_panel_node: CanvasItem
 var subtitle_panel_node: CanvasItem
+var house_entry_panel_node: CanvasItem
 var toast_tween: Tween
 var modal_tween: Tween
 
@@ -228,6 +230,8 @@ func _process(delta: float) -> void:
 	_update_subtitles()
 	if not interior_mode:
 		_update_minimap()
+	if Input.is_action_just_pressed("enter_house_hotkey"):
+		_trigger_house_entry_hotkey()
 	if Input.is_action_just_pressed("interact"):
 		_trigger_primary_interaction()
 	if Input.is_action_just_pressed("debug_hearing"):
@@ -487,6 +491,17 @@ func _build_ui() -> void:
 	interaction_badge_label.add_theme_font_size_override("font_size", 18)
 	interaction_badge_label.add_theme_color_override("font_color", Color("f5e8c6"))
 	interaction_margin.add_child(interaction_badge_label)
+
+	var house_entry_margin := _make_overlay_card(Rect2(454, 780, 524, 58))
+	house_entry_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	house_entry_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	house_entry_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	house_entry_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	house_entry_label.add_theme_font_size_override("font_size", 22)
+	house_entry_label.add_theme_color_override("font_color", Color("f6e7c5"))
+	house_entry_margin.add_child(house_entry_label)
+	house_entry_panel_node = house_entry_margin.get_parent()
+	house_entry_panel_node.visible = false
 
 	inspect_badge.position = Vector2(1290, 842)
 	inspect_badge.size = Vector2(270, 42)
@@ -1195,6 +1210,9 @@ func _npc_brief_line(card: Dictionary) -> String:
 
 
 func _refresh_interaction_badge() -> void:
+	if is_instance_valid(house_entry_panel_node):
+		house_entry_panel_node.visible = false
+	house_entry_label.text = ""
 	if inspection_mode:
 		interaction_badge_label.text = ""
 		return
@@ -1205,6 +1223,12 @@ func _refresh_interaction_badge() -> void:
 			interaction_badge_label.text = "屋内走动中  ·  靠近床、灶台、储物箱或账桌后按 E"
 		return
 	if current_interactable != null:
+		if current_interactable.kind == "house":
+			interaction_badge_label.text = ""
+			house_entry_label.text = "F 进入 %s  ·  %s" % [current_interactable.title, current_interactable.subtitle]
+			if is_instance_valid(house_entry_panel_node):
+				house_entry_panel_node.visible = true
+			return
 		interaction_badge_label.text = "E %s  ·  %s  ·  H 账本  ·  Tab 查看模式" % [current_interactable.title, current_interactable.subtitle]
 		return
 	var nearby_npcs := _get_nearby_npcs(1)
@@ -1296,16 +1320,23 @@ func _update_current_interactable() -> void:
 		nearest_npc_distance = float(nearby_npcs[0].get("distance", 99999.0))
 	var previous_interactable := current_interactable
 	var nearest: InteractableView = null
+	var nearest_house: InteractableView = null
 	var best_distance := 99999.0
+	var best_house_distance := 99999.0
 	for node in interactables:
 		var anchor := _interaction_anchor_for_node(node)
 		var distance := player.position.distance_to(anchor)
 		var interaction_radius := _interaction_radius_for_node(node)
 		node.set_focus_strength(clampf(1.0 - distance / (interaction_radius * 1.35), 0.0, 1.0))
-		var is_target := distance < interaction_radius and distance < best_distance
-		if is_target:
+		if node.kind == "house":
+			if distance < interaction_radius and distance < best_house_distance:
+				best_house_distance = distance
+				nearest_house = node
+		elif distance < interaction_radius and distance < best_distance:
 			best_distance = distance
 			nearest = node
+	if nearest_house != null:
+		nearest = nearest_house
 	for node in interactables:
 		node.set_highlighted(node == nearest)
 	current_interactable = nearest
@@ -1319,38 +1350,49 @@ func _update_current_interactable() -> void:
 		else:
 			hint_label.text = "附近有人。按 E 可直接搭话，或继续走向摊位和告示板。F3 显示听觉圈，Tab 切换查看模式。"
 	else:
-		hint_label.text = "靠近 %s。按 E 进行操作。%s  H 开关账本界面，Tab 临时取消遮挡。" % [current_interactable.title, current_interactable.subtitle]
+		if current_interactable.kind == "house":
+			hint_label.text = "靠近 %s 时会弹出入屋提示，按 F 进入房间。%s  H 开关账本界面，Tab 临时取消遮挡。" % [current_interactable.title, current_interactable.subtitle]
+		else:
+			hint_label.text = "靠近 %s。按 E 进行操作。%s  H 开关账本界面，Tab 临时取消遮挡。" % [current_interactable.title, current_interactable.subtitle]
 
 
 func _interaction_anchor_for_node(node: InteractableView) -> Vector2:
 	var anchor := node.position
-	if node.kind == "house" and node.interaction_id == "exchange_house":
-		anchor += Vector2(0.0, 108.0)
+	if node.kind == "house":
+		if WorldLayout.has_house_door(node.interaction_id):
+			anchor = _to_world_position(WorldLayout.snap_to_walkable(WorldLayout.house_door_for_id(node.interaction_id)))
 	return anchor
 
 
 func _interaction_radius_for_node(node: InteractableView) -> float:
 	if node.kind == "house":
-		if node.interaction_id == "exchange_house":
-			return 176.0
-		return HOUSE_ENTRY_RADIUS * WORLD_VISUAL_SCALE
+		match node.interaction_id:
+			"exchange_house", "stock_exchange_6":
+				return 104.0 * WORLD_VISUAL_SCALE
+			"bookstore_5":
+				return 180.0 * WORLD_VISUAL_SCALE
+			"news_center_1", "capitalist_mansion_7":
+				return 120.0 * WORLD_VISUAL_SCALE
+			"bar_8", "food_market_3", "food_market_4":
+				return 112.0 * WORLD_VISUAL_SCALE
+			_:
+				return 104.0 * WORLD_VISUAL_SCALE
 	return 78.0 * WORLD_VISUAL_SCALE
 
 
 func _maybe_trigger_auto_house_entry() -> void:
-	if current_interactable == null or current_interactable.kind != "house":
+	return
+
+
+func _trigger_house_entry_hotkey() -> void:
+	if interior_mode:
 		return
-	if current_interactable.interaction_id != "exchange_house":
+	if current_interactable == null or current_interactable.kind != "house":
 		return
 	if modal_overlay.visible or ledger_ui_visible or inspection_mode or not pending_dialogue_request.is_empty():
 		return
-	if last_move_input.length() <= 0.08:
-		return
 	var now := Time.get_ticks_msec()
-	if now - last_auto_enter_msec < 900:
-		return
-	var distance := player.position.distance_to(_interaction_anchor_for_node(current_interactable))
-	if distance > _interaction_radius_for_node(current_interactable) * 0.86:
+	if now - last_auto_enter_msec < 240:
 		return
 	last_auto_enter_msec = now
 	_submit_interaction(_default_payload_for_interactable(current_interactable))

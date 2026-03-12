@@ -2,7 +2,12 @@ extends Node2D
 class_name WorldBackdrop
 
 const WorldLayout = preload("res://scripts/world/WorldLayout.gd")
-const BACKGROUND_TEXTURE_PATH := "res://ditu_x4_realesrgan.png"
+const BACKGROUND_TEXTURE_CANDIDATES := [
+	"res://ditu_x4_realesrgan.png",
+	"res://ditu_runtime_display.png",
+	"res://ditu_8k_realesrgan.png",
+	"res://ditu.png",
+]
 const ROAD_OVERLAY_TEXTURE_PATH := WorldLayout.ROAD_MASK_TEXTURE_PATH
 const WORLD_RECT := WorldLayout.WORLD_RECT
 const ROAD_OVERLAY_RECT := WorldLayout.ROAD_MASK_WORLD_RECT
@@ -16,7 +21,7 @@ var road_overlay_sprite := Sprite2D.new()
 
 
 func _ready() -> void:
-	var texture := _load_runtime_texture(BACKGROUND_TEXTURE_PATH)
+	var texture := _load_first_available_texture(BACKGROUND_TEXTURE_CANDIDATES)
 	background_sprite.centered = false
 	background_sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	background_sprite.texture = texture
@@ -61,4 +66,12 @@ func _load_runtime_texture(path: String) -> Texture2D:
 	var imported := load(path)
 	if imported is Texture2D:
 		return imported
+	return null
+
+
+func _load_first_available_texture(paths: Array) -> Texture2D:
+	for path in paths:
+		var texture := _load_runtime_texture(str(path))
+		if texture != null:
+			return texture
 	return null

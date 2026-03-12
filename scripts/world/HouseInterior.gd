@@ -7,28 +7,43 @@ const InteractableView = preload("res://scripts/world/Interactable.gd")
 const ROOM_RECT := Rect2(Vector2(0, 0), Vector2(1320, 880))
 const WALK_RECT := Rect2(Vector2(96, 132), Vector2(1128, 640))
 const PLAYER_SPEED := 275.0
-const WOOD_CHEST_OPEN := preload("res://assets/vendor/superpowers/medieval-fantasy/items/wood-chest-open.png")
-const WOOD_CHEST_CLOSED := preload("res://assets/vendor/superpowers/medieval-fantasy/items/wood-chest-close.png")
-const BARREL_TEXTURE := preload("res://assets/vendor/superpowers/medieval-fantasy/items/barrel.png")
-const CRATE_TEXTURE := preload("res://assets/vendor/superpowers/medieval-fantasy/items/crate.png")
-const FOOD_SHEET := preload("res://assets/vendor/superpowers/medieval-fantasy/items/food-&-potion/food.png")
-const OTHER_ITEMS_SHEET := preload("res://assets/vendor/superpowers/medieval-fantasy/items/other.png")
-const GOLD_CUP_TEXTURE := preload("res://assets/vendor/superpowers/medieval-fantasy/items/gold-&-gem/gold-cup.png")
-const GOLD_TEXTURE := preload("res://assets/vendor/superpowers/medieval-fantasy/items/gold-&-gem/gold.png")
-const GEM_TEXTURE := preload("res://assets/vendor/superpowers/medieval-fantasy/items/gold-&-gem/gem-1.png")
-const WEAPON_SHEET := preload("res://assets/vendor/superpowers/medieval-fantasy/items/weapon/weapon.png")
-const CHARACTER_SHEET := preload("res://assets/vendor/superpowers/medieval-fantasy/characters/0-characters.png")
+const WOOD_CHEST_OPEN_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/wood-chest-open.png"
+const WOOD_CHEST_CLOSED_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/wood-chest-close.png"
+const BARREL_TEXTURE_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/barrel.png"
+const CRATE_TEXTURE_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/crate.png"
+const FOOD_SHEET_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/food-&-potion/food.png"
+const OTHER_ITEMS_SHEET_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/other.png"
+const GOLD_CUP_TEXTURE_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/gold-&-gem/gold-cup.png"
+const GOLD_TEXTURE_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/gold-&-gem/gold.png"
+const GEM_TEXTURE_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/gold-&-gem/gem-1.png"
+const WEAPON_SHEET_PATH := "res://assets/vendor/superpowers/medieval-fantasy/items/weapon/weapon.png"
+const CHARACTER_SHEET_PATH := "res://assets/vendor/superpowers/medieval-fantasy/characters/0-characters.png"
 const CALCIUM_INTERIOR_PATH := "res://assets/vendor/calciumtrice/medieval_tileset_interior.png"
 const LPC_WOODSHOP_PATH := "res://assets/vendor/lpc_woodshop/lpc-woodshop/woodshop.png"
 const LPC_LIGHTS_PATH := "res://assets/vendor/lpc_castle_lights.png"
 const STOCK_EXCHANGE_INTERIOR_PATH := "res://unnamed_4k_realesrgan.png"
-const ROOM_TEXTURE := preload("res://assets/vendor/tiny_wizard/art/room.png")
-const TW_NORMAL_CHEST := preload("res://assets/vendor/tiny_wizard/props/chests/normal_chest_closed.png")
-const TW_GOLD_CHEST := preload("res://assets/vendor/tiny_wizard/props/chests/gold_chest_closed.png")
-const TW_UP_DOOR := preload("res://assets/vendor/tiny_wizard/props/doors/up_door.png")
-const TW_DOWN_DOOR := preload("res://assets/vendor/tiny_wizard/props/doors/down_door.png")
-const TW_COIN := preload("res://assets/vendor/tiny_wizard/props/items/coin.png")
-const TW_KEY := preload("res://assets/vendor/tiny_wizard/props/items/key.png")
+const CUSTOM_ROOM_TEXTURES := {
+	"news_center_1": "res://assets/interiors/news_center.png",
+	"factory_2": "res://assets/interiors/factory.png",
+	"factory_house": "res://assets/interiors/factory.png",
+	"food_market_3": "res://assets/interiors/food_market.png",
+	"food_market_4": "res://assets/interiors/food_market.png",
+	"bookstore_5": "res://assets/interiors/bookstore.png",
+	"stock_exchange_6": "res://assets/interiors/stock_exchange.png",
+	"stock_exchange": "res://assets/interiors/stock_exchange.png",
+	"capitalist_mansion_7": "res://assets/interiors/capitalist_mansion.png",
+	"bar_8": "res://assets/interiors/bar.png",
+	"slum_9": "res://assets/interiors/slum.png",
+	"slum_10": "res://assets/interiors/slum.png",
+	"slum_house": "res://assets/interiors/slum.png",
+}
+const ROOM_TEXTURE_PATH := "res://assets/vendor/tiny_wizard/art/room.png"
+const TW_NORMAL_CHEST_PATH := "res://assets/vendor/tiny_wizard/props/chests/normal_chest_closed.png"
+const TW_GOLD_CHEST_PATH := "res://assets/vendor/tiny_wizard/props/chests/gold_chest_closed.png"
+const TW_UP_DOOR_PATH := "res://assets/vendor/tiny_wizard/props/doors/up_door.png"
+const TW_DOWN_DOOR_PATH := "res://assets/vendor/tiny_wizard/props/doors/down_door.png"
+const TW_COIN_PATH := "res://assets/vendor/tiny_wizard/props/items/coin.png"
+const TW_KEY_PATH := "res://assets/vendor/tiny_wizard/props/items/key.png"
 const EMOTE_SLEEP_PATH := "res://assets/vendor/kenney_emotes_pack/PNG/Pixel/Style 1/emote_sleep.png"
 const EMOTE_SLEEPS_PATH := "res://assets/vendor/kenney_emotes_pack/PNG/Pixel/Style 1/emote_sleeps.png"
 const CALCIUM_DINING_REGION := Rect2(96, 160, 96, 48)
@@ -54,10 +69,29 @@ var interactable_layer := Node2D.new()
 var world_tint := CanvasModulate.new()
 var title_label := Label.new()
 var subtitle_label := Label.new()
+var WOOD_CHEST_OPEN: Texture2D
+var WOOD_CHEST_CLOSED: Texture2D
+var BARREL_TEXTURE: Texture2D
+var CRATE_TEXTURE: Texture2D
+var FOOD_SHEET: Texture2D
+var OTHER_ITEMS_SHEET: Texture2D
+var GOLD_CUP_TEXTURE: Texture2D
+var GOLD_TEXTURE: Texture2D
+var GEM_TEXTURE: Texture2D
+var WEAPON_SHEET: Texture2D
+var CHARACTER_SHEET: Texture2D
 var calcium_interior: Texture2D
 var woodshop_texture: Texture2D
 var lights_texture: Texture2D
 var stock_exchange_interior: Texture2D
+var custom_room_texture: Texture2D
+var ROOM_TEXTURE: Texture2D
+var TW_NORMAL_CHEST: Texture2D
+var TW_GOLD_CHEST: Texture2D
+var TW_UP_DOOR: Texture2D
+var TW_DOWN_DOOR: Texture2D
+var TW_COIN: Texture2D
+var TW_KEY: Texture2D
 var emote_sleep_texture: Texture2D
 var emote_sleeps_texture: Texture2D
 
@@ -77,10 +111,28 @@ var room_caption := "屋里还有温度。"
 
 
 func _ready() -> void:
+	WOOD_CHEST_OPEN = _load_runtime_texture(WOOD_CHEST_OPEN_PATH)
+	WOOD_CHEST_CLOSED = _load_runtime_texture(WOOD_CHEST_CLOSED_PATH)
+	BARREL_TEXTURE = _load_runtime_texture(BARREL_TEXTURE_PATH)
+	CRATE_TEXTURE = _load_runtime_texture(CRATE_TEXTURE_PATH)
+	FOOD_SHEET = _load_runtime_texture(FOOD_SHEET_PATH)
+	OTHER_ITEMS_SHEET = _load_runtime_texture(OTHER_ITEMS_SHEET_PATH)
+	GOLD_CUP_TEXTURE = _load_runtime_texture(GOLD_CUP_TEXTURE_PATH)
+	GOLD_TEXTURE = _load_runtime_texture(GOLD_TEXTURE_PATH)
+	GEM_TEXTURE = _load_runtime_texture(GEM_TEXTURE_PATH)
+	WEAPON_SHEET = _load_runtime_texture(WEAPON_SHEET_PATH)
+	CHARACTER_SHEET = _load_runtime_texture(CHARACTER_SHEET_PATH)
 	calcium_interior = _load_runtime_texture(CALCIUM_INTERIOR_PATH)
 	woodshop_texture = _load_runtime_texture(LPC_WOODSHOP_PATH)
 	lights_texture = _load_runtime_texture(LPC_LIGHTS_PATH)
 	stock_exchange_interior = _load_runtime_texture(STOCK_EXCHANGE_INTERIOR_PATH)
+	ROOM_TEXTURE = _load_runtime_texture(ROOM_TEXTURE_PATH)
+	TW_NORMAL_CHEST = _load_runtime_texture(TW_NORMAL_CHEST_PATH)
+	TW_GOLD_CHEST = _load_runtime_texture(TW_GOLD_CHEST_PATH)
+	TW_UP_DOOR = _load_runtime_texture(TW_UP_DOOR_PATH)
+	TW_DOWN_DOOR = _load_runtime_texture(TW_DOWN_DOOR_PATH)
+	TW_COIN = _load_runtime_texture(TW_COIN_PATH)
+	TW_KEY = _load_runtime_texture(TW_KEY_PATH)
 	emote_sleep_texture = _load_runtime_texture(EMOTE_SLEEP_PATH)
 	emote_sleeps_texture = _load_runtime_texture(EMOTE_SLEEPS_PATH)
 	add_child(world_tint)
@@ -126,10 +178,29 @@ func _exit_tree() -> void:
 			node.queue_free()
 	interactables.clear()
 	current_interactable = null
+	WOOD_CHEST_OPEN = null
+	WOOD_CHEST_CLOSED = null
+	BARREL_TEXTURE = null
+	CRATE_TEXTURE = null
+	FOOD_SHEET = null
+	OTHER_ITEMS_SHEET = null
+	GOLD_CUP_TEXTURE = null
+	GOLD_TEXTURE = null
+	GEM_TEXTURE = null
+	WEAPON_SHEET = null
+	CHARACTER_SHEET = null
 	calcium_interior = null
 	woodshop_texture = null
 	lights_texture = null
 	stock_exchange_interior = null
+	custom_room_texture = null
+	ROOM_TEXTURE = null
+	TW_NORMAL_CHEST = null
+	TW_GOLD_CHEST = null
+	TW_UP_DOOR = null
+	TW_DOWN_DOOR = null
+	TW_COIN = null
+	TW_KEY = null
 	emote_sleep_texture = null
 	emote_sleeps_texture = null
 
@@ -152,6 +223,7 @@ func enter_house(data: Dictionary) -> void:
 	house_state = data.get("house_state", {}).duplicate(true)
 	house_theme = _theme_for_house(house_data)
 	house_layout = _layout_for_house(house_data)
+	custom_room_texture = _load_runtime_texture(_custom_room_texture_path_for_house(_scene_house_id()))
 	title_label.text = str(house_data.get("title", "屋内"))
 	room_player.position = Vector2(
 		float(house_layout.get("entry_x", 664.0)),
@@ -246,6 +318,8 @@ func get_nearby_interactables(limit: int) -> Array:
 
 func get_hint_text() -> String:
 	if current_interactable == null:
+		if _has_custom_room_scene():
+			return "%s 靠近柜台、工位、账桌或门口后按 E。" % room_caption
 		return "%s 靠近床铺、灶台、储物箱、账桌或门口后按 E。" % room_caption
 	return "靠近 %s。按 E 操作。%s" % [current_interactable.title, current_interactable.subtitle]
 
@@ -268,16 +342,100 @@ func _refresh_caption() -> void:
 
 func _default_life_note() -> String:
 	match _scene_house_id():
+		"news_center_1":
+			return "墙上的头版和热线电话都还亮着，城里的风声随时会被写成新闻。"
+		"factory_2", "factory_house":
+			return "机械臂和控制台都还带着余温，钢铁味和机油味压满了整间屋子。"
+		"food_market_3", "food_market_4":
+			return "柜台上的货单和价签还没收，今天卖剩下的食材都藏在后头。"
+		"bookstore_5":
+			return "纸张、灰尘和旧消息混在一起，最值钱的往往不是书而是传闻。"
+		"stock_exchange_6", "stock_exchange":
+			return "落地窗外压着全城天际线，盘口灯墙和保密金库都在等下一轮敲钟。"
+		"capitalist_mansion_7":
+			return "证书、藏酒和城市夜景摆在一起，这里每样东西都在宣告权力。"
+		"bar_8":
+			return "酒瓶、吧台和暖灯把人留在这里，最值钱的话通常都在杯子放下以后。"
+		"slum_9", "slum_10", "slum_house":
+			return "床铺、旧报纸和裂开的墙皮全挤在一起，日子还得靠这间屋子顶着。"
 		"dock_house":
 			return "潮气贴在木梁上，绳结和锅具都还留着盐味。"
-		"factory_house":
-			return "墙角堆着旧工具和铁灰，炉边还有没擦净的手印。"
 		"exchange_house":
 			return "桌上的账本翻到半页，蜡油沿着铜台慢慢往下流。"
-		"stock_exchange":
-			return "落地窗外压着全城天际线，盘口灯墙和保密金库都在等下一轮敲钟。"
 		_:
 			return "补丁布帘挡着风，木板缝里还带着晚饭后的热气。"
+
+
+func _custom_room_texture_path_for_house(house_id: String) -> String:
+	return str(CUSTOM_ROOM_TEXTURES.get(house_id, ""))
+
+
+func _has_custom_room_scene() -> bool:
+	return custom_room_texture != null
+
+
+func _spawn_interactable_rows(items: Array) -> void:
+	for item in items:
+		var node := InteractableView.new()
+		node.configure(item)
+		interactable_layer.add_child(node)
+		interactables.append(node)
+
+
+func _custom_room_interactables() -> Array:
+	var district := get_current_district()
+	match _scene_house_id():
+		"news_center_1":
+			return [
+				{"id":"news_desk","kind":"desk","title":"新闻工位","district":district,"subtitle":"查看稿件、热线和今日头条。","x":870.0,"y":356.0},
+				{"id":"news_board","kind":"info","title":"线报墙","district":district,"subtitle":"翻看城里最新的风声和舆论热点。","x":1022.0,"y":520.0},
+				{"id":"archive_shelf","kind":"storage","title":"档案柜","district":district,"subtitle":"旧报纸、照片和剪报都压在这里。","x":316.0,"y":360.0},
+				{"id":"exit_house","kind":"exit_house","title":"前门","district":district,"subtitle":"回到街上。","x":664.0,"y":742.0},
+			]
+		"factory_2", "factory_house":
+			return [
+				{"id":"assembly_line","kind":"work","title":"装配线","district":district,"subtitle":"盯住机械臂和传送带，继续干活。","x":846.0,"y":584.0},
+				{"id":"control_console","kind":"desk","title":"控制台","district":district,"subtitle":"翻看工位记录、故障表和排班。","x":1054.0,"y":350.0},
+				{"id":"parts_rack","kind":"storage","title":"备件架","district":district,"subtitle":"零件、工具和半成品都堆在这儿。","x":286.0,"y":620.0},
+				{"id":"exit_house","kind":"exit_house","title":"厂门","district":district,"subtitle":"回到街上。","x":664.0,"y":742.0},
+			]
+		"food_market_3", "food_market_4":
+			return [
+				{"id":"market_counter","kind":"goods","title":"货摊柜台","district":district,"subtitle":"看货、问价，顺手做一笔买卖。","x":840.0,"y":468.0},
+				{"id":"cold_storage","kind":"storage","title":"后仓货架","district":district,"subtitle":"翻看今天剩下的存货和补货单。","x":320.0,"y":584.0},
+				{"id":"market_ledger","kind":"desk","title":"记账台","district":district,"subtitle":"价签、欠条和流水都在这张台面上。","x":1056.0,"y":320.0},
+				{"id":"exit_house","kind":"exit_house","title":"铺门","district":district,"subtitle":"回到街上。","x":664.0,"y":742.0},
+			]
+		"bookstore_5":
+			return [
+				{"id":"bookshelf","kind":"info","title":"书架","district":district,"subtitle":"翻翻旧书、传闻和夹在页里的纸条。","x":316.0,"y":360.0},
+				{"id":"front_counter","kind":"desk","title":"柜台","district":district,"subtitle":"问书、问路，也能顺手打听人。","x":920.0,"y":540.0},
+				{"id":"notice_shelf","kind":"tasks","title":"店内告示","district":district,"subtitle":"看看订书委托和临时活。","x":1086.0,"y":322.0},
+				{"id":"exit_house","kind":"exit_house","title":"店门","district":district,"subtitle":"回到街上。","x":664.0,"y":742.0},
+			]
+		"stock_exchange_6":
+			return [
+				{"id":"trading_floor","kind":"stocks","title":"交易席","district":district,"subtitle":"盯住股票报价和盘口变化。","x":700.0,"y":452.0},
+				{"id":"intel_terminal","kind":"info","title":"信息终端","district":district,"subtitle":"打听政策风向、席位耳语和市场消息。","x":1064.0,"y":186.0},
+				{"id":"broker_desk","kind":"desk","title":"经纪人办公桌","district":district,"subtitle":"翻看委托、成交和你的资金记录。","x":546.0,"y":476.0},
+				{"id":"vault","kind":"storage","title":"保密金库","district":district,"subtitle":"封存文件、筹码和贵重物都在这里。","x":424.0,"y":704.0},
+				{"id":"exit_house","kind":"exit_house","title":"正门","district":district,"subtitle":"回到街上。","x":678.0,"y":744.0},
+			]
+		"capitalist_mansion_7":
+			return [
+				{"id":"drawing_room","kind":"tasks","title":"会客桌","district":district,"subtitle":"看看请帖、邀约和家族安排。","x":770.0,"y":510.0},
+				{"id":"study_desk","kind":"desk","title":"书房桌","district":district,"subtitle":"账册、信件和投资计划都摊在这里。","x":988.0,"y":322.0},
+				{"id":"safe_room","kind":"storage","title":"保险柜","district":district,"subtitle":"贵重文件和现金都锁在里面。","x":318.0,"y":356.0},
+				{"id":"exit_house","kind":"exit_house","title":"侧门","district":district,"subtitle":"回到街上。","x":664.0,"y":742.0},
+			]
+		"bar_8":
+			return [
+				{"id":"bar_counter","kind":"goods","title":"吧台","district":district,"subtitle":"点酒、问价，顺便听点风声。","x":840.0,"y":468.0},
+				{"id":"bar_gossip","kind":"info","title":"酒客耳语","district":district,"subtitle":"角落里总有人愿意低声交换消息。","x":320.0,"y":360.0},
+				{"id":"bar_backroom","kind":"desk","title":"角落账桌","district":district,"subtitle":"老板把流水、赊账和名单都记在这里。","x":1082.0,"y":650.0},
+				{"id":"exit_house","kind":"exit_house","title":"酒吧门口","district":district,"subtitle":"回到街上。","x":664.0,"y":742.0},
+			]
+	return []
 
 
 func _rebuild_interactables() -> void:
@@ -287,19 +445,19 @@ func _rebuild_interactables() -> void:
 	interactables.clear()
 
 	if _scene_house_id() == "stock_exchange":
-		var exchange_items := [
+		_spawn_interactable_rows([
 			{"id":"trading_floor","kind":"stocks","title":"交易席","district":get_current_district(),"subtitle":"盯住三支家族股票的盘口与成交带。","x":700.0,"y":452.0},
 			{"id":"intel_terminal","kind":"info","title":"信息终端","district":get_current_district(),"subtitle":"花钱打听市场传闻、政策风向和席位耳语。","x":1064.0,"y":186.0},
 			{"id":"broker_desk","kind":"desk","title":"经纪人办公桌","district":get_current_district(),"subtitle":"翻看账册、成交回执和你的资金记录。","x":546.0,"y":476.0},
 			{"id":"vault","kind":"storage","title":"保密金库","district":get_current_district(),"subtitle":"搜查封存的凭证、筹码和留给明天的库存。","x":424.0,"y":704.0},
 			{"id":"briefing_table","kind":"tasks","title":"晨会长桌","district":get_current_district(),"subtitle":"看看经纪行的委托、任务和临时悬赏。","x":1012.0,"y":672.0},
 			{"id":"exit_house","kind":"exit_house","title":"正门","district":get_current_district(),"subtitle":"回到交易所外街面。","x":678.0,"y":744.0}
-		]
-		for item in exchange_items:
-			var exchange_node := InteractableView.new()
-			exchange_node.configure(item)
-			interactable_layer.add_child(exchange_node)
-			interactables.append(exchange_node)
+		])
+		return
+
+	var custom_items := _custom_room_interactables()
+	if not custom_items.is_empty():
+		_spawn_interactable_rows(custom_items)
 		return
 
 	var items := [
@@ -309,11 +467,7 @@ func _rebuild_interactables() -> void:
 		{"id":"desk","kind":"desk","title":str(house_layout.get("desk_title", "账桌")),"district":get_current_district(),"subtitle":str(house_layout.get("desk_subtitle", "把价格、账目和风声重新理顺。")),"x":float(house_layout.get("desk_x", 628.0)),"y":float(house_layout.get("desk_y", 360.0))},
 		{"id":"exit_house","kind":"exit_house","title":"门口","district":get_current_district(),"subtitle":"把门带上，回到街上继续讨生活。","x":float(house_layout.get("entry_x", 664.0)),"y":float(house_layout.get("entry_y", 746.0))}
 	]
-	for item in items:
-		var node := InteractableView.new()
-		node.configure(item)
-		interactable_layer.add_child(node)
-		interactables.append(node)
+	_spawn_interactable_rows(items)
 
 
 func _update_current_interactable() -> void:
@@ -332,6 +486,9 @@ func _update_current_interactable() -> void:
 func _draw() -> void:
 	if _scene_house_id() == "stock_exchange":
 		_draw_stock_exchange_scene()
+		return
+	if _has_custom_room_scene():
+		_draw_custom_room_scene()
 		return
 	draw_rect(ROOM_RECT, house_theme.get("void", Color("1c130d")), true)
 	_draw_floor()
@@ -356,6 +513,18 @@ func _draw() -> void:
 	_draw_doorway()
 	_draw_light_pools()
 	_draw_resident_presence()
+
+
+func _draw_custom_room_scene() -> void:
+	draw_rect(ROOM_RECT, Color("0f1014"), true)
+	var frame_rect := Rect2(56, 56, 1208, 768)
+	draw_rect(frame_rect.grow(8.0), Color(0, 0, 0, 0.28), true)
+	if custom_room_texture != null:
+		_draw_scaled_texture(custom_room_texture, frame_rect, Color(1, 1, 1, 0.98))
+	else:
+		draw_rect(frame_rect, Color("2d2f36"), true)
+	draw_rect(frame_rect, Color(1, 1, 1, 0.04), false, 3.0)
+	draw_rect(Rect2(56, 810, 1208, 30), Color(0, 0, 0, 0.26), true)
 
 
 func _draw_stock_exchange_scene() -> void:

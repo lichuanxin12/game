@@ -1,7 +1,12 @@
 extends Node2D
 class_name WorldStructureOverlay
 
-const BACKDROP_TEXTURE_PATH := "res://ditu_x4_realesrgan.png"
+const BACKDROP_TEXTURE_CANDIDATES := [
+	"res://ditu_x4_realesrgan.png",
+	"res://ditu_runtime_display.png",
+	"res://ditu_8k_realesrgan.png",
+	"res://ditu.png",
+]
 const WORLD_RECT := Rect2(Vector2.ZERO, Vector2(3072, 2048))
 const OVERLAY_TEXTURE_PATH := "res://world_overlay_layer_3.png"
 const OVERLAY_SOURCE_SCALE := 1.6
@@ -12,7 +17,7 @@ var overlay_sprite := Sprite2D.new()
 
 func _ready() -> void:
 	var texture := _load_runtime_texture(OVERLAY_TEXTURE_PATH)
-	var backdrop_texture := _load_runtime_texture(BACKDROP_TEXTURE_PATH)
+	var backdrop_texture := _load_first_available_texture(BACKDROP_TEXTURE_CANDIDATES)
 	if texture == null:
 		return
 	overlay_sprite.centered = false
@@ -49,4 +54,12 @@ func _load_runtime_texture(path: String) -> Texture2D:
 	var imported := load(path)
 	if imported is Texture2D:
 		return imported
+	return null
+
+
+func _load_first_available_texture(paths: Array) -> Texture2D:
+	for path in paths:
+		var texture := _load_runtime_texture(str(path))
+		if texture != null:
+			return texture
 	return null
