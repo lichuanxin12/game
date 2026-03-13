@@ -15,8 +15,9 @@ const WORLD_RECT := WorldLayout.WORLD_RECT
 const WORLD_VISUAL_SCALE := 2.0
 const PLAYER_SPEED := 260.0
 const AI_PULSE_SECONDS := 60.0
-const VISUAL_DAY_CYCLE_SECONDS := 600.0
 const VISUAL_START_CLOCK_MINUTES := 8 * 60
+const VISUAL_END_CLOCK_MINUTES := 23 * 60 + 45
+const VISUAL_BACKEND_MINUTES_PER_SECOND := 5.0
 const MUSIC_LIBRARY_PATH := "res://yinyue"
 const CAMERA_WORLD_ZOOM := Vector2(1.08, 1.08)
 const CAMERA_LOOKAHEAD_DISTANCE := 76.0
@@ -83,7 +84,7 @@ var music_rng := RandomNumberGenerator.new()
 var music_library: Array[String] = []
 var current_music_path := ""
 var last_snapshot: Dictionary = {}
-var visual_cycle_seconds := 0.0
+var visual_clock_total_minutes := float(VISUAL_START_CLOCK_MINUTES)
 var visual_clock_minutes := VISUAL_START_CLOCK_MINUTES
 var visual_day_offset := 0
 var visual_time_synced := false
@@ -2774,12 +2775,8 @@ func _scan_music_library() -> void:
 func _advance_visual_clock(delta: float) -> void:
 	if not visual_time_synced:
 		return
-	var previous_minutes := visual_clock_minutes
-	visual_cycle_seconds = fposmod(visual_cycle_seconds + delta, VISUAL_DAY_CYCLE_SECONDS)
-	var cycle_ratio := visual_cycle_seconds / VISUAL_DAY_CYCLE_SECONDS
-	visual_clock_minutes = int(floor(cycle_ratio * 1440.0))
-	if visual_clock_minutes < previous_minutes:
-		visual_day_offset += 1
+	visual_clock_total_minutes = minf(VISUAL_END_CLOCK_MINUTES, visual_clock_total_minutes + delta * VISUAL_BACKEND_MINUTES_PER_SECOND)
+	visual_clock_minutes = int(floor(visual_clock_total_minutes))
 	var visual_summary := _compose_visual_macro_summary(GameState.snapshot.get("macro_summary", {}))
 	var clock_label := str(visual_summary.get("clock_label", "08:00"))
 	var period := str(visual_summary.get("time_period", "day"))
@@ -2790,9 +2787,12 @@ func _advance_visual_clock(delta: float) -> void:
 
 
 func _sync_visual_clock_from_snapshot(snapshot: Dictionary) -> void:
-	var base_minutes := posmod(int(snapshot.get("clock_minutes", VISUAL_START_CLOCK_MINUTES)), 1440)
-	visual_clock_minutes = base_minutes
-	visual_cycle_seconds = float(base_minutes) / 1440.0 * VISUAL_DAY_CYCLE_SECONDS
+	var base_minutes := clampi(int(snapshot.get("clock_minutes", VISUAL_START_CLOCK_MINUTES)), 0, VISUAL_END_CLOCK_MINUTES)
+	var backend_tick_at := float(snapshot.get("last_tick_at", 0.0))
+	var receive_time := Time.get_unix_time_from_system()
+	var elapsed := maxf(0.0, receive_time - backend_tick_at)
+	visual_clock_total_minutes = minf(VISUAL_END_CLOCK_MINUTES, float(base_minutes) + elapsed * VISUAL_BACKEND_MINUTES_PER_SECOND)
+	visual_clock_minutes = int(floor(visual_clock_total_minutes))
 	visual_day_offset = 0
 	visual_time_synced = true
 	last_visual_clock_label = ""
@@ -2883,8 +2883,9 @@ func _refresh_visual_macro_state() -> void:
 
 func _on_snapshot_updated(snapshot: Dictionary) -> void:
 	last_snapshot = snapshot.duplicate(true)
-	if not visual_time_synced:
-		_sync_visual_clock_from_snapshot(snapshot)
+	# Keep the visual clock anchored to backend time so the HUD cannot drift
+	# away from market sessions during long-running play.
+	_sync_visual_clock_from_snapshot(snapshot)
 	var player_data: Dictionary = snapshot.get("player", {})
 	var weather: Dictionary = snapshot.get("weather", {})
 	var weather_label := _weather_label_cn(str(weather.get("label", "晴天")))
@@ -3800,10 +3801,11 @@ func _to_world_position(pos: Vector2) -> Vector2:
 
 
 func _coerce_npc_backend_position(pos: Vector2) -> Vector2:
-	return Vector2(
+	var clamped := Vector2(
 		clampf(pos.x, WORLD_RECT.position.x + 6.0, WORLD_RECT.end.x - 6.0),
 		clampf(pos.y, WORLD_RECT.position.y + 6.0, WORLD_RECT.end.y - 6.0)
 	)
+	return WorldLayout.snap_to_walkable(clamped)
 
 
 func _scaled_district_rects() -> Dictionary:

@@ -439,10 +439,10 @@ class WorldEngine:
             return copy.deepcopy(self.state)
 
     def snapshot_cached(self) -> dict[str, Any]:
-        cached = copy.deepcopy(self._snapshot_cache)
-        if cached:
-            return cached
-        return self.snapshot()
+        with self.lock:
+            self._advance_realtime_clock()
+            self._refresh_derived_views()
+            return copy.deepcopy(self._snapshot_cache)
 
     def action(self, action_type: str, district: str, payload: dict[str, Any] | None = None) -> ActionResult:
         payload = payload or {}
@@ -486,30 +486,33 @@ class WorldEngine:
     def end_day(self) -> ActionResult:
         with self.lock:
             self._advance_realtime_clock()
-            self._run_livelihood_tick("end_day")
-            self._settle_company_operations("end_day")
-            previous_clock = int(self.state.get("clock_minutes", 8 * 60))
-            self.state["day"] += 1
-            self.state["clock_minutes"] = 6 * 60 + self.random.randint(0, 45)
-            self._apply_clock_state()
-            overnight_minutes = max(1, (24 * 60 - previous_clock) + int(self.state.get("clock_minutes", 6 * 60)))
-            self._apply_collective_followups(overnight_minutes)
-            self._decay_district_signals()
-            event = self._pick_event_for_day()
-            self.state["pending_events"] = [event]
-            self._apply_macro_shift(event)
-            self._apply_goods_shift(event)
-            self._apply_stock_shift(event)
-            self._apply_family_shift(event)
-            self._apply_district_shift(event)
-            self._apply_institution_actions("end_day")
-            self._append_news_for_event(event)
-            self.state["last_day_end_at"] = self._now_label()
-            self.state["demo_metrics"]["days_ended"] = int(self.state["demo_metrics"].get("days_ended", 0)) + 1
-            self._generate_ai_pulse(trigger="end_day")
-            self._apply_npc_schedule()
-            self._refresh_derived_views()
+            self._roll_to_next_day("end_day")
             return ActionResult("黄铜钟响过，城市进入下一天。", self.snapshot())
+
+    def _roll_to_next_day(self, trigger: str = "end_day") -> None:
+        self._run_livelihood_tick(trigger)
+        self._settle_company_operations(trigger)
+        previous_clock = int(self.state.get("clock_minutes", 8 * 60))
+        self.state["day"] += 1
+        self.state["clock_minutes"] = 6 * 60 + self.random.randint(0, 45)
+        self._apply_clock_state()
+        overnight_minutes = max(1, (24 * 60 - previous_clock) + int(self.state.get("clock_minutes", 6 * 60)))
+        self._apply_collective_followups(overnight_minutes)
+        self._decay_district_signals()
+        event = self._pick_event_for_day()
+        self.state["pending_events"] = [event]
+        self._apply_macro_shift(event)
+        self._apply_goods_shift(event)
+        self._apply_stock_shift(event)
+        self._apply_family_shift(event)
+        self._apply_district_shift(event)
+        self._apply_institution_actions(trigger)
+        self._append_news_for_event(event)
+        self.state["last_day_end_at"] = self._now_label()
+        self.state["demo_metrics"]["days_ended"] = int(self.state["demo_metrics"].get("days_ended", 0)) + 1
+        self._generate_ai_pulse(trigger=trigger)
+        self._apply_npc_schedule()
+        self._refresh_derived_views()
 
     def ai_pulse(self, trigger: str = "scheduled", scene_observation: dict[str, Any] | None = None) -> ActionResult:
         with self.lock:
@@ -7743,11 +7746,19 @@ class WorldEngine:
     def _advance_clock(self, minutes: int) -> None:
         if minutes <= 0:
             return
-        current = int(self.state.get("clock_minutes", 8 * 60))
-        self.state["clock_minutes"] = min(23 * 60 + 45, current + minutes)
-        self._apply_clock_state()
-        self._apply_collective_followups(minutes)
-        self._apply_npc_schedule()
+        remaining = minutes
+        day_end_minutes = 23 * 60 + 45
+        while remaining > 0:
+            current = int(self.state.get("clock_minutes", 8 * 60))
+            if current >= day_end_minutes:
+                self._roll_to_next_day("realtime")
+                continue
+            step = min(remaining, day_end_minutes - current)
+            self.state["clock_minutes"] = current + step
+            self._apply_clock_state()
+            self._apply_collective_followups(step)
+            self._apply_npc_schedule()
+            remaining -= step
 
     def _apply_clock_state(self) -> None:
         minutes = int(self.state.get("clock_minutes", 8 * 60))
