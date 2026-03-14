@@ -91,6 +91,7 @@ var visual_time_synced := false
 var last_visual_clock_label := ""
 var last_visual_period := ""
 var active_dialogue_context: Dictionary = {}
+var proactive_invite_context: Dictionary = {}
 var news_ticker_items: Array[String] = []
 var news_ticker_index := 0
 var news_ticker_elapsed := 0.0
@@ -132,11 +133,16 @@ var market_flash_label := RichTextLabel.new()
 var news_ticker_label := RichTextLabel.new()
 var interaction_badge_label := Label.new()
 var house_entry_label := Label.new()
+var proactive_invite_panel := PanelContainer.new()
+var proactive_invite_title := Label.new()
+var proactive_invite_body := Label.new()
+var proactive_invite_hint := Label.new()
 var inspect_badge := Label.new()
 var hud_badge := Label.new()
 var minimap_panel_node: CanvasItem
 var subtitle_panel_node: CanvasItem
 var house_entry_panel_node: CanvasItem
+var proactive_invite_panel_node: CanvasItem
 var toast_tween: Tween
 var modal_tween: Tween
 
@@ -231,6 +237,10 @@ func _process(delta: float) -> void:
 	_update_subtitles()
 	if not interior_mode:
 		_update_minimap()
+	if Input.is_action_just_pressed("proactive_accept_talk"):
+		_accept_proactive_talk_invite()
+	if Input.is_action_just_pressed("proactive_reject_talk"):
+		_reject_proactive_talk_invite()
 	if Input.is_action_just_pressed("enter_house_hotkey"):
 		_trigger_house_entry_hotkey()
 	if Input.is_action_just_pressed("interact"):
@@ -503,6 +513,49 @@ func _build_ui() -> void:
 	house_entry_margin.add_child(house_entry_label)
 	house_entry_panel_node = house_entry_margin.get_parent()
 	house_entry_panel_node.visible = false
+
+	var proactive_style := StyleBoxFlat.new()
+	proactive_style.bg_color = Color(0.1, 0.13, 0.11, 0.94)
+	proactive_style.border_color = Color("d7bc8c")
+	proactive_style.border_width_left = 3
+	proactive_style.border_width_top = 3
+	proactive_style.border_width_right = 3
+	proactive_style.border_width_bottom = 3
+	proactive_style.corner_radius_top_left = 12
+	proactive_style.corner_radius_top_right = 12
+	proactive_style.corner_radius_bottom_left = 12
+	proactive_style.corner_radius_bottom_right = 12
+	proactive_invite_panel.position = Vector2(1078, 620)
+	proactive_invite_panel.size = Vector2(462, 150)
+	proactive_invite_panel.visible = false
+	proactive_invite_panel.add_theme_stylebox_override("panel", proactive_style)
+	ui_root.add_child(proactive_invite_panel)
+	proactive_invite_panel_node = proactive_invite_panel
+
+	var proactive_margin := MarginContainer.new()
+	proactive_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	proactive_margin.add_theme_constant_override("margin_left", 16)
+	proactive_margin.add_theme_constant_override("margin_top", 14)
+	proactive_margin.add_theme_constant_override("margin_right", 16)
+	proactive_margin.add_theme_constant_override("margin_bottom", 14)
+	proactive_invite_panel.add_child(proactive_margin)
+
+	var proactive_box := VBoxContainer.new()
+	proactive_box.add_theme_constant_override("separation", 6)
+	proactive_margin.add_child(proactive_box)
+
+	proactive_invite_title.add_theme_font_size_override("font_size", 24)
+	proactive_invite_title.add_theme_color_override("font_color", Color("f4e3bd"))
+	proactive_box.add_child(proactive_invite_title)
+
+	proactive_invite_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	proactive_invite_body.add_theme_font_size_override("font_size", 16)
+	proactive_invite_body.add_theme_color_override("font_color", Color("efe1c0"))
+	proactive_box.add_child(proactive_invite_body)
+
+	proactive_invite_hint.add_theme_font_size_override("font_size", 15)
+	proactive_invite_hint.add_theme_color_override("font_color", Color("c7d7bf"))
+	proactive_box.add_child(proactive_invite_hint)
 
 	inspect_badge.position = Vector2(1290, 842)
 	inspect_badge.size = Vector2(270, 42)
@@ -951,54 +1004,10 @@ func _sanitize_visible_text(text: String, fallback: String = "") -> String:
 
 
 func _maybe_trigger_proactive_npc_talk(delta: float) -> void:
-	if modal_overlay.visible or ledger_ui_visible or inspection_mode or not pending_dialogue_request.is_empty():
-		npc_auto_talk_elapsed = 0.0
+	if modal_overlay.visible or ledger_ui_visible or inspection_mode or not pending_dialogue_request.is_empty() or _has_proactive_talk_invite():
 		return
 	npc_auto_talk_elapsed += delta
 	if npc_auto_talk_elapsed < NPC_AUTO_TALK_SECONDS:
-		return
-	if true:
-		var nearby_npcs_shell := _get_nearby_npcs(3)
-		if nearby_npcs_shell.is_empty():
-			return
-		for npc_card in nearby_npcs_shell:
-			var npc_id := str(npc_card.get("id", ""))
-			if npc_id.is_empty() or not npc_views.has(npc_id):
-				continue
-			if npc_id == npc_last_auto_talker and nearby_npcs_shell.size() > 1:
-				continue
-			var view: NPCView = npc_views[npc_id]
-			var distance := float(npc_card.get("distance", 99999.0))
-			if distance > NPC_AUTO_TALK_RADIUS * WORLD_VISUAL_SCALE:
-				continue
-			var proactive_interest := clampf(float(view.npc_data.get("proactive_interest", 0.32)), 0.12, 0.92)
-			if music_rng.randf() > proactive_interest:
-				continue
-			npc_auto_talk_elapsed = 0.0
-			npc_last_auto_talker = npc_id
-			view.trigger_social_beat(player.position, true, "speaker", 1.08, 1.0)
-			var npc_card_detail := _npc_card_for_id(npc_id)
-			var npc_name := str(npc_card.get("name", str(npc_card_detail.get("name", "附近角色"))))
-			var proactive_quotes := _fallback_trade_quotes(npc_card_detail)
-			var proactive_dialogue_shell := {
-				"npc_id": npc_id,
-				"district": _current_district_for_position(player.position),
-				"topic_id": "",
-				"approach": "friendly",
-				"intent": "继续追问",
-				"source": "shell",
-				"title": "%s 主动搭话" % npc_name,
-				"body": "%s 朝你看了一眼，像是在等你先开口。你可以先看对方的身份和报价，再决定怎么问。" % npc_name,
-				"npc_name": npc_name,
-				"trade_quotes": proactive_quotes,
-			}
-			_open_dialogue_shell(
-				proactive_dialogue_shell,
-				str(proactive_dialogue_shell.get("title", "%s 主动搭话" % npc_name)),
-				str(proactive_dialogue_shell.get("body", "对方正在等你先开口。"))
-			)
-			status_label.text = "交谈面板已打开，输入后再发问。"
-			return
 		return
 	var nearby_npcs := _get_nearby_npcs(3)
 	if nearby_npcs.is_empty():
@@ -1022,16 +1031,7 @@ func _maybe_trigger_proactive_npc_talk(delta: float) -> void:
 		var npc_card_detail := _npc_card_for_id(npc_id)
 		var npc_name := str(npc_card.get("name", str(npc_card_detail.get("name", "附近角色"))))
 		var proactive_quotes := _fallback_trade_quotes(npc_card_detail)
-		active_dialogue_context = {
-			"npc_id": npc_id,
-			"district": _current_district_for_position(player.position),
-			"topic_id": "",
-			"approach": "friendly",
-			"intent": "继续追问",
-			"npc_name": npc_name,
-			"trade_quotes": proactive_quotes
-		}
-		var clean_proactive_dialogue := {
+		_show_proactive_talk_invite({
 			"npc_id": npc_id,
 			"district": _current_district_for_position(player.position),
 			"topic_id": "",
@@ -1039,74 +1039,11 @@ func _maybe_trigger_proactive_npc_talk(delta: float) -> void:
 			"intent": "主动搭话",
 			"source": "shell",
 			"title": "%s 主动搭话" % npc_name,
-			"body": "%s 朝你看了一眼，像是在等你先开口。你可以先看对方的身份和报价，再决定怎么问。" % npc_name,
+			"body": "%s 朝你看了一眼，像是在等你先开口。按 Z 接受搭话，按 X 礼貌拒绝。" % npc_name,
 			"npc_name": npc_name,
-			"trade_quotes": proactive_quotes
-		}
-		_open_dialogue_shell(clean_proactive_dialogue, str(clean_proactive_dialogue.get("title", "街头交谈")), str(clean_proactive_dialogue.get("body", "")))
-		status_label.text = "交谈面板已打开，输入后再发问。"
-		return
-		active_dialogue_context = {
-			"npc_id": npc_id,
-			"district": _current_district_for_position(player.position),
-			"topic_id": "",
-			"approach": "friendly",
-			"intent": "主动搭话",
-			"npc_name": npc_name,
-			"trade_quotes": proactive_quotes
-		}
-		var proactive_dialogue_shell := {
-			"npc_id": npc_id,
-			"district": _current_district_for_position(player.position),
-			"topic_id": "",
-			"approach": "friendly",
-			"intent": "涓诲姩鎼瘽",
-			"source": "shell",
-			"title": "%s 涓诲姩鎼瘽" % npc_name,
-			"body": "%s 朝你看了一眼，像是在等你先开口。你可以先看对方的身份和报价，再决定怎么问。" % npc_name,
-			"npc_name": npc_name,
-			"trade_quotes": proactive_quotes
-		}
-		_open_dialogue_shell(
-			proactive_dialogue_shell,
-			str(proactive_dialogue_shell.get("title", "%s 涓诲姩鎼瘽" % npc_name)),
-			str(proactive_dialogue_shell.get("body", "瀵规柟姝ｅ湪绛変綘鍏堝紑鍙ｃ€?"))
-		)
-		status_label.text = "宸叉墦寮€浜よ皥闈㈡澘锛岃緭鍏ュ悗鍐嶅彂闂€?"
-		return
-		var proactive_dialogue := {}
-		pending_dialogue_request["player_input"] = ""
-		pending_dialogue_request["started_msec"] = Time.get_ticks_msec()
-		pending_dialogue_request["retry_count"] = 0
-		var live_scene := _build_scene_observation_payload(false)
-		UiRouter.push_modal(
-			"%s 主动搭话" % npc_name,
-			"对方正在整理想法……",
-			"conversation",
-			{"dialogue": {
-				"npc_id": npc_id,
-				"district": _current_district_for_position(player.position),
-				"topic_id": "",
-				"approach": "cautious",
-				"source": "pending",
-				"title": "%s 主动搭话" % npc_name,
-				"body": "对方正在整理想法……",
-				"npc_name": npc_name,
-				"trade_quotes": proactive_quotes
-			}}
-		)
-		status_label.text = "对方正在整理说法……"
-		modal_send_button.disabled = true
-		ApiClient.post_json("/npc/player_talk", {
-			"npc_id": npc_id,
-			"district": _current_district_for_position(player.position),
-			"topic_id": "",
-			"approach": "friendly",
-			"intent": "主动搭话",
-			"player_position": live_scene.get("player_position", {}),
-			"screenshot_b64": "",
-			"scene_context": live_scene.get("scene_context", {})
-		}, "player_talk")
+			"trade_quotes": proactive_quotes,
+		})
+		status_label.text = "%s 在等你回应。按 Z 接受，按 X 拒绝。" % npc_name
 		return
 
 func _talk_topics_for_npc(npc_id: String, district_name: String) -> Array:
@@ -1162,6 +1099,7 @@ func _topic_intent(topic: Dictionary) -> String:
 
 
 func _open_dialogue_shell(dialogue_context: Dictionary, title: String, body: String) -> void:
+	_clear_proactive_talk_invite()
 	active_dialogue_context = dialogue_context.duplicate(true)
 	pending_dialogue_request = {}
 	modal_send_button.disabled = false
@@ -1171,6 +1109,47 @@ func _open_dialogue_shell(dialogue_context: Dictionary, title: String, body: Str
 		"conversation",
 		{"dialogue": dialogue_context}
 	)
+
+
+func _has_proactive_talk_invite() -> bool:
+	return not proactive_invite_context.is_empty()
+
+
+func _show_proactive_talk_invite(dialogue_context: Dictionary) -> void:
+	proactive_invite_context = dialogue_context.duplicate(true)
+	var npc_name := str(proactive_invite_context.get("npc_name", "附近角色"))
+	proactive_invite_title.text = "%s 想和你搭话" % npc_name
+	proactive_invite_body.text = str(proactive_invite_context.get("body", "%s 正在看着你，像是想先聊两句。" % npc_name))
+	proactive_invite_hint.text = "[Z] 接受搭话    [X] 礼貌拒绝"
+	_apply_visibility_modes()
+
+
+func _clear_proactive_talk_invite() -> void:
+	proactive_invite_context = {}
+	proactive_invite_title.text = ""
+	proactive_invite_body.text = ""
+	proactive_invite_hint.text = ""
+	if is_instance_valid(proactive_invite_panel_node):
+		proactive_invite_panel_node.visible = false
+
+
+func _accept_proactive_talk_invite() -> void:
+	if not _has_proactive_talk_invite():
+		return
+	var dialogue_context := proactive_invite_context.duplicate(true)
+	var title := str(dialogue_context.get("title", "%s 主动搭话" % str(dialogue_context.get("npc_name", "附近角色"))))
+	var body := str(dialogue_context.get("body", "对方正在等你先开口。"))
+	_open_dialogue_shell(dialogue_context, title, body)
+	status_label.text = "你接住了这轮话头，可以继续输入追问。"
+
+
+func _reject_proactive_talk_invite() -> void:
+	if not _has_proactive_talk_invite():
+		return
+	var npc_name := str(proactive_invite_context.get("npc_name", "对方"))
+	_clear_proactive_talk_invite()
+	status_label.text = "你暂时没有接这轮话头。"
+	GameState.add_toast("你朝 %s 摆了摆手，先不接话。" % npc_name)
 
 
 func _npc_card_for_id(npc_id: String) -> Dictionary:
@@ -2072,6 +2051,9 @@ func _poll_world_state() -> void:
 
 
 func _handle_cancel_input() -> void:
+	if _has_proactive_talk_invite():
+		_reject_proactive_talk_invite()
+		return
 	if modal_overlay.visible:
 		_close_modal()
 		return
@@ -3860,6 +3842,8 @@ func _apply_visibility_modes() -> void:
 		minimap_panel_node.visible = ui_panels_visible and not interior_mode
 	if is_instance_valid(subtitle_panel_node):
 		subtitle_panel_node.visible = not inspection_mode
+	if is_instance_valid(proactive_invite_panel_node):
+		proactive_invite_panel_node.visible = _has_proactive_talk_invite() and not modal_overlay.visible and not interior_mode
 	for node in world_overlay_nodes:
 		if is_instance_valid(node):
 			node.visible = false and not interior_mode
@@ -3948,6 +3932,7 @@ func _show_next_toast() -> void:
 
 
 func _on_modal_requested(payload: Dictionary) -> void:
+	_clear_proactive_talk_invite()
 	var tone := str(payload.get("tone", "news"))
 	modal_is_conversation = tone == "conversation"
 	modal_title.text = _sanitize_visible_text(str(payload.get("title", "告示")), "告示")
