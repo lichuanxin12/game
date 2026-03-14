@@ -335,9 +335,9 @@ func _process(delta: float) -> void:
 	var desired_home := target_home_position
 	if linger_timer > 0.0:
 		desired_home = linger_anchor + linger_offset
-	desired_home = _snap_world_position_to_walkable(desired_home)
-	var next_home := home_position.move_toward(desired_home, MOVE_SPEED * delta)
-	home_position = next_home if _is_world_position_walkable(next_home, WALL_CLEARANCE) else _snap_world_position_to_walkable(next_home)
+	if not _is_world_position_walkable(desired_home, WALL_CLEARANCE):
+		desired_home = _snap_world_position_to_walkable(desired_home)
+	home_position = _resolve_home_step(home_position, desired_home, MOVE_SPEED * delta)
 	var velocity := home_position - previous_home
 	var wants_walk := velocity.length() > 0.3 or desired_home.distance_to(home_position) > 3.2
 	walk_blend = move_toward(walk_blend, 1.0 if wants_walk else 0.0, delta * float(visual_profile.get("walk_blend_rate", 4.0)))
@@ -357,8 +357,7 @@ func _process(delta: float) -> void:
 		sin(wobble_time * (1.2 + float(visual_profile.get("idle_rate", 0.0))) + posture_phase) * (1.8 + float(visual_profile.get("restless", 0.0)) * 0.6),
 		cos(wobble_time * (1.05 + float(visual_profile.get("idle_rate", 0.0)) * 0.6) + movement_seed * 1.4 + posture_phase) * (0.9 + head_bob_bias * 0.25)
 	) * (1.0 - walk_blend)
-	var rendered_position := home_position + idle_drift
-	position = rendered_position if _is_world_position_walkable(rendered_position, RENDER_CLEARANCE) else home_position
+	position = _resolved_render_position(home_position, idle_drift)
 
 	var desired_head_turn := sin(wobble_time * 0.72 + posture_phase) * (0.14 + float(visual_profile.get("look_bias", 0.0)) * 0.03) * (1.0 - walk_blend)
 	if observer_attention > 0.01:
@@ -418,6 +417,41 @@ func _process(delta: float) -> void:
 	if redraw_accumulator >= redraw_interval:
 		redraw_accumulator = 0.0
 		queue_redraw()
+
+
+func _resolved_render_position(anchor: Vector2, drift: Vector2) -> Vector2:
+	for weight in [1.0, 0.7, 0.45, 0.2]:
+		var candidate: Vector2 = anchor + drift * weight
+		if _is_world_position_walkable(candidate, RENDER_CLEARANCE):
+			return candidate
+	return anchor
+
+
+func _resolve_home_step(current: Vector2, desired: Vector2, max_step: float) -> Vector2:
+	var candidate := current.move_toward(desired, max_step)
+	if _is_world_position_walkable(candidate, WALL_CLEARANCE):
+		return candidate
+	var step := candidate - current
+	if step.length_squared() <= 0.0001:
+		return current
+	var primary_axis_first: bool = abs(step.x) >= abs(step.y)
+	var axis_candidates: Array[Vector2] = [
+		current + Vector2(step.x, 0.0),
+		current + Vector2(0.0, step.y),
+	]
+	if not primary_axis_first:
+		axis_candidates = [
+			current + Vector2(0.0, step.y),
+			current + Vector2(step.x, 0.0),
+		]
+	for axis_candidate in axis_candidates:
+		if _is_world_position_walkable(axis_candidate, WALL_CLEARANCE):
+			return axis_candidate
+	for weight in [0.6, 0.35]:
+		var partial_candidate: Vector2 = current + step * weight
+		if _is_world_position_walkable(partial_candidate, WALL_CLEARANCE):
+			return partial_candidate
+	return current
 
 
 func _update_label_layout() -> void:

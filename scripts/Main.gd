@@ -31,6 +31,7 @@ const HOUSE_ENTRY_RADIUS := 64.0
 const NPC_WALL_CLEARANCE := 14.0
 const NPC_MIN_SEPARATION := 34.0
 const NPC_SPREAD_RADII := [0.0, 18.0, 28.0, 40.0, 54.0]
+const NPC_SPREAD_RETAIN_DISTANCE := 58.0
 const DEFAULT_START_HOUSE_ID := "slum_house"
 const DEFAULT_START_HOUSE_TITLE := "山坡租屋"
 const DEFAULT_START_HOUSE_DISTRICT := "贫民街"
@@ -3994,7 +3995,21 @@ func _coerce_npc_backend_position(pos: Vector2) -> Vector2:
 	return WorldLayout.snap_to_walkable_with_clearance(clamped, NPC_WALL_CLEARANCE)
 
 
+func _can_keep_npc_spread_target(target: Vector2, base_pos: Vector2, occupied_positions: Array) -> bool:
+	if not WorldLayout.is_walkable_point_with_clearance(target, NPC_WALL_CLEARANCE):
+		return false
+	if target.distance_to(base_pos) > NPC_SPREAD_RETAIN_DISTANCE:
+		return false
+	for occupied in occupied_positions:
+		var occupied_pos: Vector2 = occupied
+		if target.distance_to(occupied_pos) < NPC_MIN_SEPARATION * 0.92:
+			return false
+	return true
+
+
 func _spread_npc_backend_position(base_pos: Vector2, occupied_positions: Array, npc_id: String, previous_target: Vector2 = Vector2.ZERO, has_previous_target: bool = false) -> Vector2:
+	if has_previous_target and _can_keep_npc_spread_target(previous_target, base_pos, occupied_positions):
+		return previous_target
 	if occupied_positions.is_empty():
 		return base_pos
 	var best_pos := base_pos
@@ -4019,7 +4034,7 @@ func _spread_npc_backend_position(base_pos: Vector2, occupied_positions: Array, 
 			if score < best_score:
 				best_score = score
 				best_pos = candidate
-			if overlap_penalty <= 0.01:
+			if overlap_penalty <= 0.01 and not has_previous_target:
 				return candidate
 	return best_pos
 
@@ -4177,11 +4192,15 @@ func _chip_color(district_name: String, state: String, is_current: bool) -> Colo
 
 func _enqueue_toast(message: String) -> void:
 	toast_queue.append(message)
+	if not toast_timer.is_inside_tree():
+		return
 	if toast_timer.is_stopped():
 		_show_next_toast()
 
 
 func _show_next_toast() -> void:
+	if not toast_timer.is_inside_tree():
+		return
 	if toast_queue.is_empty():
 		toast_label.text = ""
 		return
