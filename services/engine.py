@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .ark_client import ArkClient
+from .npc_story_overrides import NPC_STORY_OVERRIDES
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 HOUSE_DEFS: dict[str, dict[str, str]] = {
@@ -225,7 +226,7 @@ class WorldEngine:
             for stock in self.stock_defs:
                 item = copy.deepcopy(stock)
                 item["current_price"] = item["base_price"]
-                item["market_sentiment"] = "平"
+                item["market_sentiment"] = "谨慎"
                 item["previous_close"] = int(item.get("base_price", 10))
                 item["reference_price"] = float(item.get("base_price", 10))
                 item["issued_shares"] = int(item.get("issued_shares", self._stock_issued_shares(item)))
@@ -237,6 +238,8 @@ class WorldEngine:
                 item["change_amount"] = 0
                 item["change_pct"] = 0.0
                 item["market_cap"] = int(item["issued_shares"] * item["current_price"])
+                item["display_name"] = str(item.get("display_name", item.get("name", "")))
+                item["ticker"] = str(item.get("ticker", item.get("id", ""))).upper()
                 stocks.append(item)
 
             families = copy.deepcopy(self.family_defs)
@@ -254,7 +257,15 @@ class WorldEngine:
             npcs = copy.deepcopy(self.npc_defs)
             residence_occupancy: dict[str, int] = {}
             for index, npc in enumerate(npcs):
-                npc["prompt_profile"] = copy.deepcopy(self.npc_prompt_defs.get(str(npc.get("id", "")), {}))
+                npc_id = str(npc.get("id", ""))
+                story_override = copy.deepcopy(NPC_STORY_OVERRIDES.get(npc_id, {}))
+                prompt_override = story_override.pop("prompt_profile", {}) if isinstance(story_override, dict) else {}
+                if isinstance(story_override, dict):
+                    npc.update(story_override)
+                base_prompt_profile = copy.deepcopy(self.npc_prompt_defs.get(npc_id, {}))
+                if isinstance(prompt_override, dict):
+                    base_prompt_profile.update(prompt_override)
+                npc["prompt_profile"] = base_prompt_profile
                 npc["social_band"] = self._npc_social_band(npc)
                 npc["current_goal"] = npc.get("current_goal", "守住今天")
                 npc["mood"] = npc.get("mood", "wary")
@@ -317,14 +328,25 @@ class WorldEngine:
                 "player": {
                     "cash": 1_000_000,
                     "credit": 20,
+                    "health": 100,
                     "reputation": 5,
                     "class_position": "底层",
+                    "financial_route": "暗池精英",
+                    "stock_margin_debt": 0,
+                    "stock_short_positions": {"海藻重工": {"quantity": 0, "avg_price": 0.0}, "市政债券": {"quantity": 0, "avg_price": 0.0}, "龟甲物流": {"quantity": 0, "avg_price": 0.0}},
+                    "stock_account_locked": False,
+                    "stock_account_lock_reason": "",
+                    "stock_liquidation_pending": False,
+                    "stock_liquidation_note": "",
+                    "stock_liquidation_due_tick": 0,
                     "attitude_style": "respectful",
                     "last_talk_approach": "cautious",
                     "goods_inventory": {"面包": 1, "煤": 0, "罐头": 0},
-                    "stock_holdings": {"海藻食业": 0, "珊瑚金控": 0, "龟甲船运": 0},
+                    "stock_holdings": {"海藻重工": 0, "市政债券": 0, "龟甲物流": 0},
+                    "reputation_tracks": {"FC": 10, "FB": 5, "SN": 20},
+                    "shadow_reputation": {"S_WWI": 15, "S_DBH": 10, "S_NAC": 20, "SUI": 15, "ST": 1.0, "WL": 1},
                     "rumors": [],
-                    "family_relations": {"海藻家族": 0, "珊瑚银行": 0, "龟甲船坞": 0, "镇政府": 0, "街头互助会": 0},
+                    "family_relations": {"海藻资本": 0, "镇政府": 0, "龟甲家族": 0, "居民与底层": 0, "影子中枢": 0},
                     "collective_profile": {
                         "support_count": 0,
                         "mediate_count": 0,
@@ -347,6 +369,16 @@ class WorldEngine:
                 "stocks": stocks,
                 "stock_trade_tape": [],
                 "stock_holder_registry": {},
+                "stock_exchange_feedback": "",
+                "stock_exchange_view": {},
+                "stock_price_history": {str(row["name"]): [int(row["current_price"])] * 24 for row in stocks},
+                "story_metrics": {
+                    "sam_revolution_fund": 0,
+                    "sam_tax_total": 0,
+                    "player_trading_fees": 0,
+                    "reputation": {"FC": 10, "FB": 5, "SN": 20},
+                    "shadow_reputation": {"S_WWI": 15, "S_DBH": 10, "S_NAC": 20, "SUI": 15, "ST": 1.0, "WL": 1},
+                },
                 "families": families,
                 "companies": companies,
                 "districts": districts,
@@ -395,6 +427,7 @@ class WorldEngine:
                 "pending_events": [],
                 "npc_highlights": [],
                 "npc_cards": [],
+                "ending_state": {},
                 "house_states": {},
                 "macro_summary": {},
                 "quick_hud": {},
@@ -444,11 +477,28 @@ class WorldEngine:
             self._refresh_derived_views()
             return copy.deepcopy(self._snapshot_cache)
 
+    def _snapshot_after_refresh(self, rebuild_agent_prompts: bool = True) -> dict[str, Any]:
+        self._check_stock_account_state(trigger="refresh")
+        self._refresh_derived_views(rebuild_agent_prompts=rebuild_agent_prompts)
+        cached = copy.deepcopy(self._snapshot_cache)
+        if cached:
+            return cached
+        return copy.deepcopy(self.state)
+
     def action(self, action_type: str, district: str, payload: dict[str, Any] | None = None) -> ActionResult:
         payload = payload or {}
         with self.lock:
+            if bool(self.state.get("ending_state", {}).get("game_over", False)):
+                ending = dict(self.state.get("ending_state", {}))
+                title = str(ending.get("title", "结局已触发"))
+                body = str(ending.get("body", "当前存档已经进入失败结局。"))
+                return ActionResult(f"{title}：{body}", self.snapshot_cached())
             self._advance_realtime_clock()
             self._advance_clock(16)
+            self._check_stock_account_state(trigger=action_type)
+            if bool(self.state.get("ending_state", {}).get("game_over", False)):
+                ending = dict(self.state.get("ending_state", {}))
+                return ActionResult(str(ending.get("body", "当前存档已经进入失败结局。")), self._snapshot_after_refresh(rebuild_agent_prompts=False))
             match action_type:
                 case "work":
                     return self._do_work(district)
@@ -467,13 +517,33 @@ class WorldEngine:
                 case "sell_goods":
                     return self._trade_good(payload["good_name"], int(payload.get("quantity", 1)), -1, payload)
                 case "buy_stock":
-                    return self._trade_stock(payload["stock_name"], int(payload.get("quantity", 1)), 1)
+                    stock_ref = str(payload.get("stock_name") or payload.get("stock_key") or payload.get("ticker") or payload.get("id") or "")
+                    return self._trade_stock_v2(stock_ref, int(payload.get("quantity", 1)), 1, int(payload.get("leverage", 1)))
                 case "sell_stock":
-                    return self._trade_stock(payload["stock_name"], int(payload.get("quantity", 1)), -1)
+                    stock_ref = str(payload.get("stock_name") or payload.get("stock_key") or payload.get("ticker") or payload.get("id") or "")
+                    return self._trade_stock_v2(stock_ref, int(payload.get("quantity", 1)), -1, int(payload.get("leverage", 1)))
+                case "short_stock":
+                    stock_ref = str(payload.get("stock_name") or payload.get("stock_key") or payload.get("ticker") or payload.get("id") or "")
+                    return self._trade_stock_short_v2(stock_ref, int(payload.get("quantity", 1)), 1, int(payload.get("leverage", 1)))
+                case "cover_short":
+                    stock_ref = str(payload.get("stock_name") or payload.get("stock_key") or payload.get("ticker") or payload.get("id") or "")
+                    return self._trade_stock_short_v2(stock_ref, int(payload.get("quantity", 1)), -1, int(payload.get("leverage", 1)))
                 case "gift_money":
                     return self._gift_money_to_npc(str(payload.get("npc_id", "")), int(payload.get("amount", 0)), district)
                 case "buy_intel":
                     return self._buy_intel_from_npc(str(payload.get("npc_id", "")), int(payload.get("amount", 0)), str(payload.get("topic_id", "")), district)
+                case "fake_boom_report":
+                    return self._run_stock_special_operation("fake_boom_report")
+                case "manufacture_dock_conflict":
+                    return self._run_stock_special_operation("manufacture_dock_conflict")
+                case "emergency_bond_issue":
+                    return self._run_stock_special_operation("emergency_bond_issue")
+                case "hostile_takeover":
+                    return self._run_stock_special_operation("hostile_takeover")
+                case "policy_shield":
+                    return self._run_stock_special_operation("policy_shield")
+                case "hire_scar_cover":
+                    return self._run_stock_special_operation("hire_scar_cover")
                 case "collective_intervene":
                     return self._intervene_collective(district, payload)
                 case "accept_task":
@@ -486,46 +556,56 @@ class WorldEngine:
     def end_day(self) -> ActionResult:
         with self.lock:
             self._advance_realtime_clock()
-            self._roll_to_next_day("end_day")
+            self._check_stock_account_state(trigger="end_day")
+            if bool(self.state.get("ending_state", {}).get("game_over", False)):
+                ending = dict(self.state.get("ending_state", {}))
+                return ActionResult(str(ending.get("body", "当前存档已经进入失败结局。")), self._snapshot_after_refresh(rebuild_agent_prompts=False))
+            self._run_livelihood_tick("end_day")
+            self._settle_company_operations("end_day")
+            previous_clock = int(self.state.get("clock_minutes", 8 * 60))
+            self.state["day"] += 1
+            self.state["clock_minutes"] = 6 * 60 + self.random.randint(0, 45)
+            self._apply_clock_state()
+            overnight_minutes = max(1, (24 * 60 - previous_clock) + int(self.state.get("clock_minutes", 6 * 60)))
+            self._apply_collective_followups(overnight_minutes)
+            self._decay_district_signals()
+            event = self._pick_event_for_day()
+            self.state["pending_events"] = [event]
+            self._apply_macro_shift(event)
+            self._apply_goods_shift(event)
+            self._apply_stock_shift(event)
+            self._apply_family_shift(event)
+            self._apply_district_shift(event)
+            self._apply_institution_actions("end_day")
+            self._append_news_for_event(event)
+            self.state["last_day_end_at"] = self._now_label()
+            self.state["demo_metrics"]["days_ended"] = int(self.state["demo_metrics"].get("days_ended", 0)) + 1
+            self._generate_ai_pulse(trigger="end_day")
+            self._apply_npc_schedule()
+            self._refresh_derived_views()
             return ActionResult("黄铜钟响过，城市进入下一天。", self.snapshot())
 
-    def _roll_to_next_day(self, trigger: str = "end_day") -> None:
-        self._run_livelihood_tick(trigger)
-        self._settle_company_operations(trigger)
-        previous_clock = int(self.state.get("clock_minutes", 8 * 60))
-        self.state["day"] += 1
-        self.state["clock_minutes"] = 6 * 60 + self.random.randint(0, 45)
-        self._apply_clock_state()
-        overnight_minutes = max(1, (24 * 60 - previous_clock) + int(self.state.get("clock_minutes", 6 * 60)))
-        self._apply_collective_followups(overnight_minutes)
-        self._decay_district_signals()
-        event = self._pick_event_for_day()
-        self.state["pending_events"] = [event]
-        self._apply_macro_shift(event)
-        self._apply_goods_shift(event)
-        self._apply_stock_shift(event)
-        self._apply_family_shift(event)
-        self._apply_district_shift(event)
-        self._apply_institution_actions(trigger)
-        self._append_news_for_event(event)
-        self.state["last_day_end_at"] = self._now_label()
-        self.state["demo_metrics"]["days_ended"] = int(self.state["demo_metrics"].get("days_ended", 0)) + 1
-        self._generate_ai_pulse(trigger=trigger)
-        self._apply_npc_schedule()
-        self._refresh_derived_views()
-
-    def ai_pulse(self, trigger: str = "scheduled", scene_observation: dict[str, Any] | None = None) -> ActionResult:
+    def ai_pulse(
+        self,
+        trigger: str = "scheduled",
+        scene_observation: dict[str, Any] | None = None,
+        allow_live_llm: bool | None = None,
+    ) -> ActionResult:
         with self.lock:
             self._advance_realtime_clock()
             self._advance_clock(6)
+            self._check_stock_account_state(trigger=trigger)
+            if bool(self.state.get("ending_state", {}).get("game_over", False)):
+                ending = dict(self.state.get("ending_state", {}))
+                return ActionResult(str(ending.get("body", "当前存档已经进入失败结局。")), self._snapshot_after_refresh(rebuild_agent_prompts=False))
             self._run_livelihood_tick(trigger)
             self._settle_company_operations(trigger)
             self._apply_institution_actions(trigger)
             if scene_observation:
                 self._record_scene_observation(scene_observation)
             self.state["demo_metrics"]["ai_pulses"] = int(self.state["demo_metrics"].get("ai_pulses", 0)) + 1
-            self._generate_ai_pulse(trigger=trigger)
-            var_allow_social_llm = not self._is_background_scene_pulse(trigger)
+            self._generate_ai_pulse(trigger=trigger, allow_live_llm_override=allow_live_llm)
+            var_allow_social_llm = self._allow_live_pulse_llm(trigger) if allow_live_llm is None else bool(allow_live_llm)
             self._run_agent_social_turns(scene_observation or {}, allow_llm=var_allow_social_llm)
             self._apply_intraday_market_move(reason="ai_pulse", decay=0.72)
             self._decay_district_signals()
@@ -567,7 +647,7 @@ class WorldEngine:
             district = district or str(npc["district"])
             live_observation = copy.deepcopy(self.state.get("scene_observation", {}))
             self._refresh_derived_views()
-            topic = self._resolve_talk_topic(npc, topic_id, district)
+            topic = self._select_player_talk_topic(npc, topic_id, district, player_input, intent)
             truth_profile = self._truth_metrics_for_topic(npc, topic, approach, intent)
             trust_delta, intel_strength, npc_openness = self._evaluate_talk_approach(npc, topic, approach)
             favorability_state = self._npc_favorability_state(npc)
@@ -580,39 +660,37 @@ class WorldEngine:
                     "speaker": {
                         "name": "玩家",
                         "district": district,
-                        "family_affiliation": "",
+                        "role": "玩家",
                         "mood": "wary",
                         "current_goal": topic.get("label", "街头风声"),
-                        "fear": 24,
-                        "greed": 28,
-                        "relationship_memory": copy.deepcopy(npc_snapshot.get("player_memory", {})),
                     },
-                    "speaker_agent": {
-                        "agent_id": "player_proxy",
-                        "system_prompt": "你代表玩家发起这一轮问话。只负责复述玩家原话、交代问法和意图，不替 NPC 回答。",
-                        "tool_policy": ["保持玩家语气", "不替 NPC 编回答", "围绕当前议题追问"],
-                        "memory": copy.deepcopy(list(npc_snapshot.get("relationship_memory", []))[:4]),
-                    },
-                    "listener": npc_snapshot,
-                    "listener_agent": self._npc_agent_profile(npc_snapshot),
+                    "listener": self._dialogue_listener_brief(npc_snapshot),
                     "district": district,
                     "trigger": "玩家搭话",
                     "topic": topic,
                     "approach": approach,
                     "intent": intent,
                     "player_input": player_input,
-                    "active_topics": self._active_public_topics(limit=4, district_name=district),
-                    "active_norms": self._active_norms_view(limit=4, district_name=district),
-                    "active_collective_actions": self._active_collective_actions_view(limit=4, district_name=district),
-                    "scene_observation": live_observation,
                     "truth_profile": truth_profile,
                     "favorability_state": favorability_state,
-                    "listener_sections": self._npc_llm_sections(npc_snapshot, topic),
+                    "listener_sections": self._dialogue_listener_sections(npc_snapshot, topic),
                     "relationship_memory": {
-                        "player_memory": copy.deepcopy(npc_snapshot.get("player_memory", {})),
-                        "recent_events": copy.deepcopy(list(npc_snapshot.get("relationship_memory", []))[:4]),
-                        "conversation_history": self._dialogue_history_view(npc_snapshot, counterpart_id="player", limit=5),
-                        "local_memory": self._local_memory_view(npc_snapshot, counterpart_id="player", topic_id=str(topic.get("id", "")), limit=5),
+                        "player_memory": {
+                            "talk_count": int(dict(npc_snapshot.get("player_memory", {})).get("talk_count", 0)),
+                            "cash_gift_total": int(dict(npc_snapshot.get("player_memory", {})).get("cash_gift_total", 0)),
+                            "friendly_count": int(dict(npc_snapshot.get("player_memory", {})).get("friendly_count", 0)),
+                            "hardball_count": int(dict(npc_snapshot.get("player_memory", {})).get("hardball_count", 0)),
+                            "bought_over": bool(dict(npc_snapshot.get("player_memory", {})).get("bought_over", False)),
+                            "follows_player": bool(dict(npc_snapshot.get("player_memory", {})).get("follows_player", False)),
+                        },
+                        "recent_events": copy.deepcopy(list(npc_snapshot.get("relationship_memory", []))[:1]),
+                        "conversation_history": self._dialogue_history_view(npc_snapshot, counterpart_id="player", limit=1),
+                        "local_memory": self._local_memory_view(npc_snapshot, counterpart_id="player", topic_id=str(topic.get("id", "")), limit=1),
+                    },
+                    "scene_observation": {
+                        "current_district": district,
+                        "scene_context": live_observation.get("scene_context", {}),
+                        "screenshot_b64": live_observation.get("screenshot_b64", ""),
                     },
                 }
         if llm_payload is not None:
@@ -2252,14 +2330,32 @@ class WorldEngine:
         npc["player_memory"] = memory
         return memory
 
+    def _high_finance_contact(self, npc: dict[str, Any]) -> bool:
+        name = str(npc.get("name", ""))
+        title = str(npc.get("title", ""))
+        role = str(npc.get("role", ""))
+        if name in {"戈登", "伊莎贝拉", "温斯顿", "伊芙琳"}:
+            return True
+        return role in {"镇长", "律师", "银行经理"} or any(token in title for token in ["局长", "镇长", "法律", "银行"])
+
+    def _intel_required_tier_rank(self, charge: int) -> int:
+        if charge >= 5_000:
+            return 3
+        if charge >= 1_000:
+            return 2
+        return 1
+
     def _gift_money_to_npc(self, npc_id: str, amount: int, district: str) -> ActionResult:
         npc = self._find_npc(npc_id)
         if not npc:
             return ActionResult("找不到这个人。", self.snapshot())
-        player = self.state["player"]
+        player = self._ensure_player_financial_state()
         amount = max(0, int(amount))
         if amount <= 0:
             return ActionResult("送钱至少也得掏出一点真铜币。", self.snapshot())
+        tier = self._stock_account_tier()
+        if self._high_finance_contact(npc) and int(tier.get("rank", 1)) < 3:
+            return ActionResult("你的账户等级不够，暂时没有资格收买这种级别的人物。", self.snapshot())
         if int(player.get("cash", 0)) < amount:
             return ActionResult("你手头没有这么多钱。", self.snapshot())
         player["cash"] = int(player.get("cash", 0)) - amount
@@ -2316,10 +2412,15 @@ class WorldEngine:
             return ActionResult("找不到这个人。", self.snapshot())
         if not self._npc_can_sell_info(npc):
             return ActionResult(f"{npc['name']} 现在还不肯拿真消息换钱。", self.snapshot())
-        player = self.state["player"]
+        player = self._ensure_player_financial_state()
         topic = self._intel_topic_for_npc(npc, district, topic_id)
         price = self._npc_intel_price(npc, topic)
         charge = max(price, int(amount or 0))
+        tier = self._stock_account_tier()
+        required_rank = self._intel_required_tier_rank(charge)
+        if int(tier.get("rank", 1)) < required_rank:
+            label = "白银级" if required_rank == 2 else "黄金级"
+            return ActionResult(f"这条内幕需要 {label} 账户权限。你现在的账户等级还不够。", self.snapshot())
         if int(player.get("cash", 0)) < charge:
             return ActionResult(f"这条口风要 {charge} 铜币，你现在拿不出来。", self.snapshot())
         player["cash"] = int(player.get("cash", 0)) - charge
@@ -2468,12 +2569,13 @@ class WorldEngine:
 
     def _stock_issued_shares(self, stock: dict[str, Any]) -> int:
         name = str(stock.get("name", ""))
-        if name == "海藻食业":
-            return 80_000
-        if name == "珊瑚金控":
-            return 72_000
-        if name == "龟甲船运":
-            return 76_000
+        ticker = str(stock.get("ticker", "")).upper()
+        if name in {"海藻重工", "海藻食业"} or ticker == "SWC":
+            return 120_000
+        if name in {"市政债券", "珊瑚金控"} or ticker == "AMB":
+            return 90_000
+        if name in {"龟甲物流", "龟甲船运"} or ticker == "TSL":
+            return 100_000
         return 60_000
 
     def _rebuild_stock_holder_registry(self) -> None:
@@ -2499,6 +2601,647 @@ class WorldEngine:
             rows.sort(key=lambda row: int(row.get("shares", 0)), reverse=True)
         self.state["stock_holder_registry"] = registry
 
+    @staticmethod
+    def _stock_market_session_bounds() -> tuple[int, int]:
+        return 0, 24 * 60 - 1
+
+    def _stock_market_is_open(self) -> bool:
+        return True
+
+    def _stock_market_session_label(self) -> str:
+        start_minutes, end_minutes = self._stock_market_session_bounds()
+        return f"{start_minutes // 60:02d}:{start_minutes % 60:02d}-{(end_minutes + 1) // 60:02d}:{(end_minutes + 1) % 60:02d}"
+
+    def _stock_by_ticker(self, ticker: str) -> dict[str, Any] | None:
+        needle = str(ticker).strip().upper()
+        if not needle:
+            return None
+        for stock in self.state.get("stocks", []):
+            if str(stock.get("ticker", "")).strip().upper() == needle:
+                return stock
+        return None
+
+    def _stock_view_name(self, stock: dict[str, Any]) -> str:
+        ticker = str(stock.get("ticker", "")).strip().upper()
+        display_name = str(stock.get("display_name", stock.get("name", ""))).strip()
+        if ticker and display_name and display_name.startswith(ticker):
+            return display_name
+        if ticker and display_name:
+            return f"{ticker} {display_name}"
+        return display_name or str(stock.get("name", ""))
+
+    def _story_metrics_state(self) -> dict[str, Any]:
+        metrics = self.state.setdefault("story_metrics", {})
+        metrics.setdefault("sam_revolution_fund", 0)
+        metrics.setdefault("sam_tax_total", 0)
+        metrics.setdefault("player_trading_fees", 0)
+        metrics.setdefault("reputation", {"FC": 10, "FB": 5, "SN": 20})
+        metrics.setdefault("shadow_reputation", {"S_WWI": 15, "S_DBH": 10, "S_NAC": 20, "SUI": 15, "ST": 1.0, "WL": 1})
+        return metrics
+
+    def _stock_ops_state(self) -> dict[str, Any]:
+        metrics = self._story_metrics_state()
+        ops = metrics.setdefault("stock_ops", {})
+        ops.setdefault("policy_shield_until_tick", 0)
+        ops.setdefault("scar_cover_until_tick", 0)
+        ops.setdefault("rep_drag_until_tick", 0)
+        ops.setdefault("victor_takeover_done", False)
+        ops.setdefault("gala_invite_unlocked", False)
+        ops.setdefault("last_action", "")
+        return ops
+
+    def _ensure_player_financial_state(self) -> dict[str, Any]:
+        player = self.state.setdefault("player", {})
+        player.setdefault("health", 100)
+        player.setdefault("financial_route", "暗池精英")
+        player.setdefault("stock_margin_debt", 0)
+        player.setdefault("stock_short_positions", {})
+        player.setdefault("stock_account_locked", False)
+        player.setdefault("stock_account_lock_reason", "")
+        player.setdefault("stock_liquidation_pending", False)
+        player.setdefault("stock_liquidation_note", "")
+        player.setdefault("stock_liquidation_due_tick", 0)
+        for stock in self.state.get("stocks", []):
+            stock_name = str(stock.get("name", ""))
+            if stock_name and stock_name not in player["stock_short_positions"]:
+                player["stock_short_positions"][stock_name] = {"quantity": 0, "avg_price": 0.0}
+        self.state.setdefault("ending_state", {})
+        return player
+
+    def _player_stock_holdings_value(self) -> int:
+        player = self._ensure_player_financial_state()
+        stock_rows = self.state.get("stocks", [])
+        return sum(
+            int(player.get("stock_holdings", {}).get(str(row.get("name", "")), 0)) * int(row.get("current_price", 0))
+            for row in stock_rows
+        )
+
+    def _player_stock_short_exposure(self) -> int:
+        player = self._ensure_player_financial_state()
+        short_positions = dict(player.get("stock_short_positions", {}))
+        stock_rows = self.state.get("stocks", [])
+        return sum(
+            int(dict(short_positions.get(str(row.get("name", "")), {})).get("quantity", 0)) * int(row.get("current_price", 0))
+            for row in stock_rows
+        )
+
+    def _player_stock_margin_debt(self) -> int:
+        player = self._ensure_player_financial_state()
+        return max(0, int(player.get("stock_margin_debt", 0)))
+
+    def _stock_tier_rank(self, label: str) -> int:
+        return {"青铜级": 1, "白银级": 2, "黄金级": 3}.get(str(label), 1)
+
+    def _stock_account_tier(self) -> dict[str, Any]:
+        wealth = self._player_total_wealth()
+        if wealth > 50_000:
+            return {"label": "黄金级", "fee_rate": 0.12, "leverage": "1x-50x", "max_leverage": 50, "rank": 3}
+        if wealth > 10_000:
+            return {"label": "白银级", "fee_rate": 0.08, "leverage": "1x-30x", "max_leverage": 30, "rank": 2}
+        return {"label": "青铜级", "fee_rate": 0.05, "leverage": "1x-10x", "max_leverage": 10, "rank": 1}
+
+    def _player_stock_equity(self) -> int:
+        player = self._ensure_player_financial_state()
+        return int(player.get("cash", 0)) + self._player_stock_holdings_value() - self._player_stock_short_exposure() - self._player_stock_margin_debt()
+
+    def _stock_maintenance_margin(self) -> int:
+        player = self._ensure_player_financial_state()
+        debt = self._player_stock_margin_debt()
+        gross_exposure = self._player_stock_holdings_value() + self._player_stock_short_exposure()
+        if debt <= 0 and gross_exposure <= 0:
+            return 0
+        shadow = dict(self._story_metrics_state().get("shadow_reputation", {}))
+        ratio = 0.15
+        if float(shadow.get("SUI", 15.0)) >= 80.0:
+            ratio += 0.05
+        elif float(shadow.get("SUI", 15.0)) >= 50.0:
+            ratio += 0.02
+        swc = self._stock_by_ticker("SWC") or {}
+        if int(player.get("stock_holdings", {}).get(str(swc.get("name", "")), 0)) > 0 and float(shadow.get("SUI", 15.0)) >= 31.0:
+            ratio += 0.03
+        if self._player_stock_short_exposure() > 0:
+            ratio += 0.05
+        return int(round(max(500.0, gross_exposure * ratio)))
+
+    def _player_stock_buying_power(self, leverage_override: int | None = None) -> int:
+        equity = max(0, self._player_stock_equity())
+        tier = self._stock_account_tier()
+        max_allowed_leverage = int(tier.get("max_leverage", 10))
+        leverage = max_allowed_leverage if leverage_override is None else max(1, min(int(leverage_override), max_allowed_leverage))
+        max_exposure = max(500, equity) * leverage
+        gross_exposure = self._player_stock_holdings_value() + self._player_stock_short_exposure()
+        return max(0, int(max_exposure - gross_exposure))
+
+    def _resolve_stock_reference(self, stock_ref: str) -> dict[str, Any] | None:
+        stock = self._find_by_name(self.state.get("stocks", []), stock_ref)
+        if stock:
+            return stock
+        return self._stock_by_ticker(stock_ref)
+
+    def _stock_op_active(self, key: str) -> bool:
+        return int(self._stock_ops_state().get(key, 0)) > self._world_tick()
+
+    def _set_stock_op_window(self, key: str, ap_count: int) -> None:
+        self._stock_ops_state()[key] = self._world_tick() + max(1, ap_count) * 16 + 1
+
+    def _push_system_news(self, title: str, body: str, tags: list[str] | None = None, *, scope: str = "city") -> None:
+        payload = {
+            "title": title,
+            "body": body,
+            "line": body,
+            "tags": list(tags or []),
+            "scope": scope,
+        }
+        self.state.setdefault("global_news", []).insert(0, payload)
+        self.state["global_news"] = list(self.state.get("global_news", []))[:8]
+
+    def _find_npc_by_name(self, name: str) -> dict[str, Any] | None:
+        needle = str(name).strip()
+        if not needle:
+            return None
+        for npc in self.state.get("npcs", []):
+            if str(npc.get("name", "")).strip() == needle:
+                return npc
+        return None
+
+    def _shock_stock_price(self, ticker: str, pct: float, *, pressure_delta: float = 0.0, note: str = "") -> dict[str, Any] | None:
+        stock = self._stock_by_ticker(ticker)
+        if not stock:
+            return None
+        previous = int(stock.get("current_price", 0))
+        next_price = max(3, int(round(previous * (1.0 + pct))))
+        stock["current_price"] = next_price
+        stock["reference_price"] = round(float(stock.get("reference_price", previous)) * 0.9 + next_price * 0.1, 3)
+        if pressure_delta:
+            name = str(stock.get("name", ""))
+            current = float(self.state.get("market_pressure", {}).get("stocks", {}).get(name, 0.0))
+            self.state["market_pressure"]["stocks"][name] = max(-0.8, min(0.8, current + pressure_delta))
+        self._append_stock_history_point(str(stock.get("name", "")), next_price)
+        if note:
+            self._push_system_news(f"{ticker} 盘面异动", note, ["暗池", ticker, "操纵"])
+        return stock
+
+    def _append_stock_history_point(self, stock_name: str, price: int) -> None:
+        history_map = self.state.setdefault("stock_price_history", {})
+        series = list(history_map.get(stock_name, []))
+        series.append(int(price))
+        history_map[stock_name] = series[-24:]
+
+    def _record_stock_fee(self, trade_value: int, *, player_paid: bool) -> int:
+        if trade_value <= 0:
+            return 0
+        tier = self._stock_account_tier()
+        metrics = self._story_metrics_state()
+        shadow = dict(metrics.get("shadow_reputation", {}))
+        fee_rate = float(tier.get("fee_rate", 0.05))
+        sui = float(shadow.get("SUI", 15.0))
+        if sui >= 86:
+            fee_rate *= 1.45
+        elif sui >= 61:
+            fee_rate *= 1.2
+        fee = max(1, int(round(trade_value * fee_rate)))
+        metrics["sam_tax_total"] = int(metrics.get("sam_tax_total", 0)) + fee
+        metrics["sam_revolution_fund"] = int(metrics.get("sam_revolution_fund", 0)) + fee
+        if player_paid:
+            metrics["player_trading_fees"] = int(metrics.get("player_trading_fees", 0)) + fee
+        return fee
+
+    def _major_holders_for_stock(self, stock_name: str, limit: int = 3) -> list[dict[str, Any]]:
+        holders = list(self.state.get("stock_holder_registry", {}).get(stock_name, []))
+        holders.sort(key=lambda row: int(row.get("shares", 0)), reverse=True)
+        return [
+            {
+                "holder_name": str(row.get("holder_name", "")),
+                "holder_kind": str(row.get("holder_kind", "")),
+                "shares": int(row.get("shares", 0)),
+            }
+            for row in holders[:limit]
+        ]
+
+    def _derive_story_reputation(self) -> tuple[dict[str, int], dict[str, Any]]:
+        player = self.state.get("player", {})
+        profile = dict(player.get("collective_profile", {}))
+        worker = float(profile.get("worker_standing", 0.0))
+        public = float(profile.get("public_standing", 0.0))
+        capital = float(profile.get("capital_standing", 0.0))
+        government = float(profile.get("government_standing", 0.0))
+        key_bonus = {"FC": 0.0, "FB": 0.0, "SN": 0.0}
+        for npc in self.state.get("npcs", []):
+            memory = dict(npc.get("player_memory", {}))
+            trust = float(npc.get("player_trust", 0.0))
+            relation = float(npc.get("player_relation", 0))
+            bonus = max(0.0, trust * 0.04 + relation * 0.85 + int(memory.get("friendly_count", 0)) * 1.6)
+            faction = str(npc.get("shadow_faction", ""))
+            if faction == "FC":
+                key_bonus["FC"] += bonus
+            elif faction == "FB":
+                key_bonus["FB"] += bonus
+            elif faction == "SN":
+                key_bonus["SN"] += bonus
+        fc = int(max(0, min(100, round(10 + worker * 40 + public * 8 + key_bonus["FC"]))))
+        fb = int(max(0, min(100, round(5 + worker * 12 + capital * -6 + key_bonus["FB"]))))
+        sn = int(max(0, min(100, round(20 + public * 34 + government * 6 + key_bonus["SN"]))))
+        swc = self._stock_by_ticker("SWC") or {}
+        amb = self._stock_by_ticker("AMB") or {}
+        tsl = self._stock_by_ticker("TSL") or {}
+        swc_price = max(1, int(swc.get("current_price", swc.get("base_price", 150))))
+        amb_price = max(1, int(amb.get("current_price", amb.get("base_price", 80))))
+        tsl_price = max(1, int(tsl.get("current_price", tsl.get("base_price", 45))))
+        worker_unrest = float(self.state.get("macro", {}).get("worker_unrest", 50))
+        s_wwi = int(max(0, min(100, round(15 + fc * 0.62 + worker_unrest * 0.35 + max(0, (80 - swc_price)) * 0.22))))
+        s_dbh = int(max(0, min(100, round(10 + fb * 0.74 + max(0, 60 - tsl_price) * 0.3 + int(self._story_metrics_state().get("sam_revolution_fund", 0)) / 220))))
+        s_nac = int(max(0, min(100, round(20 + sn * 0.58 + max(0, (90 - amb_price)) * 0.16 + max(0, (swc_price - 140)) * 0.08))))
+        sui = round(s_wwi * 0.5 + s_dbh * 0.3 + s_nac * 0.2, 1)
+        st = round((swc_price / 150.0 * 0.6) + (80.0 / amb_price * 0.4), 2)
+        ops = self._stock_ops_state()
+        if self._stock_op_active("policy_shield_until_tick"):
+            sui = round(15.0 + (sui - 15.0) * 0.5, 1)
+        if self._stock_op_active("rep_drag_until_tick"):
+            fc = max(0, fc - 6)
+            fb = max(0, fb - 4)
+            sn = max(0, sn - 5)
+        revolution_fund = int(self._story_metrics_state().get("sam_revolution_fund", 0))
+        wl = 4 if revolution_fund > 20_000 else 3 if revolution_fund > 8_000 else 2 if revolution_fund > 2_000 else 1
+        shadow = {
+            "S_WWI": s_wwi,
+            "S_DBH": s_dbh,
+            "S_NAC": s_nac,
+            "SUI": sui,
+            "ST": st,
+            "WL": wl,
+            "sam_revolution_fund": revolution_fund,
+            "police_side": "精英猎犬" if amb_price > 100 else "消极待命" if amb_price < 40 else "摇摆观望",
+            "market_risk": "临界点" if sui >= 86 else "动荡期" if sui >= 61 else "摩擦期" if sui >= 31 else "缄默期",
+            "policy_shield_active": self._stock_op_active("policy_shield_until_tick"),
+        }
+        return {"FC": fc, "FB": fb, "SN": sn}, shadow
+
+    def _build_stock_exchange_view(self) -> dict[str, Any]:
+        player = self._ensure_player_financial_state()
+        holdings = {str(name): int(value) for name, value in dict(player.get("stock_holdings", {})).items()}
+        stocks_view: list[dict[str, Any]] = []
+        holdings_value = 0
+        market_total = 0
+        metrics = self._story_metrics_state()
+        reputation = copy.deepcopy(metrics.get("reputation", {}))
+        shadow = copy.deepcopy(metrics.get("shadow_reputation", {}))
+        account_tier = self._stock_account_tier()
+        for stock in self.state.get("stocks", []):
+            stock_name = str(stock.get("name", ""))
+            held = holdings.get(stock_name, 0)
+            short_row = dict(player.get("stock_short_positions", {}).get(stock_name, {}))
+            short_qty = int(short_row.get("quantity", 0))
+            short_avg_price = float(short_row.get("avg_price", 0.0))
+            current_price = int(stock.get("current_price", 0))
+            market_cap = int(stock.get("market_cap", int(stock.get("issued_shares", 0)) * current_price))
+            holding_value = held * current_price
+            holdings_value += holding_value
+            market_total += market_cap
+            stocks_view.append(
+                {
+                    "id": str(stock.get("id", "")),
+                    "ticker": str(stock.get("ticker", "")),
+                    "name": stock_name,
+                    "display_name": self._stock_view_name(stock),
+                    "industry": str(stock.get("industry", "")),
+                    "family_owner": str(stock.get("family_owner", "")),
+                    "current_price": current_price,
+                    "previous_close": int(stock.get("previous_close", stock.get("base_price", 0))),
+                    "reference_price": float(stock.get("reference_price", stock.get("base_price", 0))),
+                    "issued_shares": int(stock.get("issued_shares", 0)),
+                    "market_cap": market_cap,
+                    "held": held,
+                    "holding_value": holding_value,
+                    "short_qty": short_qty,
+                    "short_avg_price": round(short_avg_price, 3),
+                    "short_exposure": short_qty * current_price,
+                    "change_amount": int(stock.get("change_amount", 0)),
+                    "change_pct": round(float(stock.get("change_pct", 0.0)), 4),
+                    "trade_volume": int(stock.get("trade_volume", 0)),
+                    "float_turnover": round(float(stock.get("float_turnover", 0.0)), 4),
+                    "net_cash_flow": round(float(stock.get("net_cash_flow", 0.0)), 2),
+                    "market_sentiment": str(stock.get("market_sentiment", "")),
+                    "history": [int(value) for value in list(self.state.get("stock_price_history", {}).get(stock_name, []))[-24:]],
+                    "major_holders": self._major_holders_for_stock(stock_name, limit=3),
+                }
+            )
+        tape = [
+            {
+                "stock_name": str(row.get("stock_name", "")),
+                "side": str(row.get("side", "")),
+                "quantity": int(row.get("quantity", 0)),
+                "unit_price": int(row.get("unit_price", 0)),
+                "total_amount": int(row.get("total_amount", 0)),
+                "clock": str(row.get("clock", "")),
+                "anonymous_label": str(row.get("anonymous_label", "")),
+            }
+            for row in list(self.state.get("stock_trade_tape", []))[:8]
+            if isinstance(row, dict)
+        ]
+        sui = float(shadow.get("SUI", 15.0))
+        market_risk = str(shadow.get("market_risk", "缄默期"))
+        margin_debt = self._player_stock_margin_debt()
+        equity = self._player_stock_equity()
+        maintenance_margin = self._stock_maintenance_margin()
+        short_exposure = self._player_stock_short_exposure()
+        liquidation_pending = bool(player.get("stock_liquidation_pending", False))
+        account_locked = bool(player.get("stock_account_locked", False))
+        ops = self._stock_ops_state()
+        warnings: list[str] = []
+        if sui >= 86:
+            warnings.append("系统性风险极高：盘口可能出现临时熔断与黑天鹅抛压。")
+        elif sui >= 61:
+            warnings.append("动荡期：萨姆手续费上调，TSL 可能随机闪崩。")
+        elif sui >= 31:
+            warnings.append("摩擦期：SWC 保证金要求上升，盘口波动开始放大。")
+        if float(shadow.get("ST", 1.0)) > 1.5:
+            warnings.append("社会张力上升：底层生存压力正在反向压迫市场。")
+        if margin_debt > 0:
+            warnings.append(f"融资仓位已开启：当前负债 {margin_debt}，维持保证金 {maintenance_margin}。")
+        if liquidation_pending:
+            warnings.append(str(player.get("stock_liquidation_note", "萨姆已经把你的坐标卖出去了。")))
+        elif account_locked:
+            warnings.append(str(player.get("stock_account_lock_reason", "暗池账户已被冻结，需要 5000 现金重新入场。")))
+        if self._stock_op_active("policy_shield_until_tick"):
+            warnings.append("政策保护伞生效：未来几个 AP 内，SUI 的自然升温会被压低。")
+        if self._stock_op_active("scar_cover_until_tick"):
+            warnings.append("刀疤护盘中：这一个 AP 里的交易动作会更隐蔽。")
+        if self._stock_op_active("rep_drag_until_tick"):
+            warnings.append("虚假繁荣仍在覆盖舆论：街上的真实声望增长被压慢了。")
+        if bool(ops.get("victor_takeover_done", False)):
+            warnings.append("维克多质押盘已被打穿：海藻资本的安保调度正在失血。")
+        return {
+            "market_open": self._stock_market_is_open(),
+            "session_label": self._stock_market_session_label(),
+            "clock_label": self._clock_label(),
+            "feedback": str(self.state.get("stock_exchange_feedback", "")),
+            "player_health": int(player.get("health", 100)),
+            "player_cash": int(player.get("cash", 0)),
+            "player_holdings_value": holdings_value,
+            "player_total_wealth": self._player_total_wealth(),
+            "market_total_value": market_total,
+            "account_tier": account_tier,
+            "account_locked": account_locked,
+            "account_lock_reason": str(player.get("stock_account_lock_reason", "")),
+            "financial_route": str(player.get("financial_route", "暗池精英")),
+            "liquidation_pending": liquidation_pending,
+            "liquidation_note": str(player.get("stock_liquidation_note", "")),
+            "margin_debt": margin_debt,
+            "maintenance_margin": maintenance_margin,
+            "equity": equity,
+            "short_exposure": short_exposure,
+            "buying_power": self._player_stock_buying_power(),
+            "sam_tax_total": int(metrics.get("sam_tax_total", 0)),
+            "player_trading_fees": int(metrics.get("player_trading_fees", 0)),
+            "revolution_fund": int(metrics.get("sam_revolution_fund", 0)),
+            "reputation": reputation,
+            "shadow_reputation": shadow,
+            "market_risk": market_risk,
+            "warnings": warnings,
+            "stock_ops": copy.deepcopy(ops),
+            "stocks": stocks_view,
+            "tape": tape,
+            "ending_state": copy.deepcopy(self.state.get("ending_state", {})),
+        }
+
+    def _maybe_restore_dark_pool_access(self) -> None:
+        player = self._ensure_player_financial_state()
+        if not bool(player.get("stock_account_locked", False)):
+            return
+        if bool(self.state.get("ending_state", {}).get("game_over", False)):
+            return
+        if int(player.get("cash", 0)) < 5_000:
+            return
+        player["stock_account_locked"] = False
+        player["stock_account_lock_reason"] = ""
+        player["stock_liquidation_note"] = ""
+        self.state["stock_exchange_feedback"] = "萨姆重新给你开了暗池账户。你可以再次入场，但这次没人会替你擦屁股。"
+        self._push_system_news(
+            "暗池账户恢复",
+            "你拿着 5000 现金重新敲开了萨姆的门。黑市账户恢复，但之前的信用已经清空。",
+            ["暗池", "账户恢复", "萨姆"],
+        )
+
+    def _trigger_financial_ending(self, ending_id: str, title: str, body: str) -> None:
+        current = dict(self.state.get("ending_state", {}))
+        if current.get("id") == ending_id and current.get("game_over"):
+            return
+        self.state["ending_state"] = {
+            "id": ending_id,
+            "title": title,
+            "body": body,
+            "game_over": True,
+            "clock": self._clock_label(),
+            "day": int(self.state.get("day", 1)),
+        }
+        self.state["stock_exchange_feedback"] = body
+        self._push_system_news(title, body, ["结局", "金融", ending_id])
+
+    def _resolve_debt_liquidation(self, *, fatal: bool, reason: str) -> None:
+        player = self._ensure_player_financial_state()
+        player["health"] = max(0, int(player.get("health", 100)) - 50)
+        player["cash"] = 0
+        player["stock_margin_debt"] = 0
+        player["stock_holdings"] = {str(name): 0 for name in dict(player.get("stock_holdings", {})).keys()}
+        player["stock_short_positions"] = {
+            str(name): {"quantity": 0, "avg_price": 0.0}
+            for name in dict(player.get("stock_short_positions", {})).keys()
+        }
+        player["goods_inventory"] = {str(name): 0 for name in dict(player.get("goods_inventory", {})).keys()}
+        player["stock_liquidation_pending"] = False
+        player["stock_liquidation_due_tick"] = 0
+        player["stock_account_locked"] = True
+        player["stock_account_lock_reason"] = "暗池账户已冻结，需要至少 5000 现金才能重新入场。"
+        player["stock_liquidation_note"] = "刀疤已经收完账。你被打掉半条命，账户和存货都被清空。"
+        player["financial_route"] = "负债工贼"
+        player["class_position"] = "负债工贼"
+        note = "刀疤上门完成了物理清算：生命 -50，账户归零，所有存货被抄走。"
+        self.state["stock_exchange_feedback"] = note
+        self._push_system_news("刀疤上门", note, ["刀疤", "清算", reason])
+        if fatal or int(player.get("health", 0)) <= 0:
+            self._trigger_financial_ending(
+                "debt_bodily_liquidation",
+                "债务的肉体清算",
+                "你在暗池穿仓后没能补上保证金。萨姆卖掉了你的坐标，刀疤上门完成了最后清算。",
+            )
+
+    def _force_dark_pool_auto_close(self, stock: dict[str, Any], reason: str) -> None:
+        player = self._ensure_player_financial_state()
+        stock_name = str(stock.get("name", ""))
+        held = int(player.get("stock_holdings", {}).get(stock_name, 0))
+        if held <= 0:
+            return
+        unit_price = int(stock.get("current_price", 0))
+        trade_value = unit_price * held
+        fee = self._record_stock_fee(trade_value, player_paid=True)
+        realized_cash = max(0, trade_value - fee)
+        paydown = min(self._player_stock_margin_debt(), realized_cash)
+        player["stock_margin_debt"] = self._player_stock_margin_debt() - paydown
+        player["cash"] = int(player.get("cash", 0)) + max(0, realized_cash - paydown)
+        player["stock_holdings"][stock_name] = 0
+        self._record_stock_trade(
+            actor_kind="system",
+            actor_id="dark_pool",
+            actor_name="暗池风控",
+            stock_name=stock_name,
+            quantity=held,
+            direction=-1,
+            unit_price=unit_price,
+            source=reason,
+        )
+        self.state["stock_exchange_feedback"] = f"暗池风控强平 {stock_name} x{held}，回笼 {realized_cash}，手续费 {fee}。"
+        self._push_system_news(
+            "暗池强平",
+            f"由于 {reason}，暗池系统强行平掉了你在 {stock_name} 的仓位。",
+            ["暗池", "强平", stock_name],
+        )
+
+    def _check_stock_account_state(self, *, trigger: str) -> None:
+        player = self._ensure_player_financial_state()
+        self._maybe_restore_dark_pool_access()
+        ending = dict(self.state.get("ending_state", {}))
+        if bool(ending.get("game_over", False)):
+            return
+        equity = self._player_stock_equity()
+        maintenance_margin = self._stock_maintenance_margin()
+        debt = self._player_stock_margin_debt()
+        if equity < 0:
+            self._resolve_debt_liquidation(fatal=True, reason="global_margin_call")
+            return
+        if bool(player.get("stock_liquidation_pending", False)):
+            due_tick = int(player.get("stock_liquidation_due_tick", 0))
+            if self._world_tick() >= due_tick and trigger != "trade_preview":
+                self._resolve_debt_liquidation(fatal=False, reason="margin_call")
+                return
+        if debt > 0 and maintenance_margin > 0 and equity <= maintenance_margin and not bool(player.get("stock_liquidation_pending", False)):
+            player["stock_liquidation_pending"] = True
+            player["stock_liquidation_due_tick"] = self._world_tick() + 1
+            player["stock_account_locked"] = True
+            player["stock_account_lock_reason"] = "保证金不足，暗池交易权限已被冻结。"
+            player["stock_liquidation_note"] = "PDA 震动：萨姆留言“有人来收账了，祝你好运。”"
+            self.state["stock_exchange_feedback"] = str(player["stock_liquidation_note"])
+            self._push_system_news(
+                "暗池追保",
+                "你的账户净值已经跌穿维持保证金。萨姆冻结了交易权限，并把坐标准备卖给刀疤。",
+                ["保证金", "刀疤", "暗池"],
+            )
+        if int(self.state.get("day", 1)) >= 3 and int(self.state.get("clock_minutes", 0)) >= 20 * 60:
+            shadow = dict(self._story_metrics_state().get("shadow_reputation", {}))
+            if int(player.get("cash", 0)) < 5_000 and float(shadow.get("SUI", 15.0)) >= 70.0 and int(shadow.get("WL", 1)) >= 3:
+                self._trigger_financial_ending(
+                    "guikong_scapegoat",
+                    "归空结局：被抛弃的替罪羊",
+                    "第三天夜里，AMB 形同归零。你既没钱压低 SUI，也没本钱加固安保，最终被旧秩序当成替罪羊一起丢进废墟里。",
+                )
+
+    def _run_stock_special_operation(self, operation: str) -> ActionResult:
+        player = self._ensure_player_financial_state()
+        if bool(self.state.get("ending_state", {}).get("game_over", False)):
+            ending = dict(self.state.get("ending_state", {}))
+            return ActionResult(str(ending.get("body", "当前存档已经进入失败结局。")), self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        if bool(player.get("stock_account_locked", False)):
+            return ActionResult(str(player.get("stock_account_lock_reason", "暗池账户已冻结。")), self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        tier = self._stock_account_tier()
+        tier_rank = int(tier.get("rank", 1))
+        ops = self._stock_ops_state()
+        message = "操作未执行。"
+        success = False
+        match operation:
+            case "fake_boom_report":
+                if tier_rank < 3:
+                    message = "虚假繁荣报道需要黄金级账户。"
+                elif int(player.get("cash", 0)) < 3_000:
+                    message = "现金不足，无法买通报馆洗白 SWC。"
+                else:
+                    player["cash"] = int(player.get("cash", 0)) - 3_000
+                    self._shock_stock_price("SWC", 0.10, pressure_delta=0.14, note="报馆头版开始为海藻资本粉饰太平，SWC 被强行拉抬。")
+                    self.state["macro"]["media_sentiment"] = min(100, int(self.state["macro"].get("media_sentiment", 50)) + 8)
+                    self.state["macro"]["worker_unrest"] = min(100, int(self.state["macro"].get("worker_unrest", 50)) + 4)
+                    self._set_stock_op_window("rep_drag_until_tick", 3)
+                    message = "你砸下 3000 铜币买通报馆，SWC 被强行拉升，街上的真实怨气也被一层假象压住了。"
+                    success = True
+            case "manufacture_dock_conflict":
+                if tier_rank < 2:
+                    message = "制造码头冲突至少需要白银级账户。"
+                elif int(player.get("cash", 0)) < 5_000:
+                    message = "现金不足，无法雇人把港口点起来。"
+                else:
+                    player["cash"] = int(player.get("cash", 0)) - 5_000
+                    self._shock_stock_price("TSL", -0.25, pressure_delta=-0.22, note="港口冲突被人为点燃，TSL 盘口被狠狠砸穿。")
+                    self._bump_district_signal("港口", "fear", 0.28)
+                    self._bump_district_signal("港口", "gossip", 0.24)
+                    self._bump_district_signal("港口", "labor_heat", 0.18)
+                    message = "港口冲突被你做出来了，TSL 短线跳水，码头那边已经开始骂娘。"
+                    success = True
+            case "emergency_bond_issue":
+                if tier_rank < 2:
+                    message = "紧急增发债券至少需要白银级账户。"
+                elif int(player.get("cash", 0)) < 8_000:
+                    message = "现金不足，无法替镇政府托底 AMB。"
+                else:
+                    player["cash"] = int(player.get("cash", 0)) - 8_000
+                    bond = self._shock_stock_price("AMB", 0.18, pressure_delta=0.18, note="镇政府紧急增发债券，AMB 被短暂托住。")
+                    if bond and int(bond.get("current_price", 0)) < 70:
+                        bond["current_price"] = 70
+                    mayor = self._find_npc_by_name("温斯顿")
+                    if mayor:
+                        mayor["player_trust"] = min(100.0, float(mayor.get("player_trust", 0.0)) + 6.0)
+                        mayor["player_relation"] = int(mayor.get("player_relation", 0)) + 4
+                    ops["gala_invite_unlocked"] = True
+                    message = "你用 8000 铜币替温斯顿托了 AMB 一口气，高级酒会的门缝也被撬开了一点。"
+                    success = True
+            case "hostile_takeover":
+                swc = self._stock_by_ticker("SWC") or {}
+                if tier_rank < 3:
+                    message = "定向收购维克多的对手盘需要黄金级账户。"
+                elif int(self._player_total_wealth()) < 100_000:
+                    message = "你的总资产还不够，没资格去吞维克多的质押盘。"
+                elif int(swc.get("current_price", 0)) >= 80:
+                    message = "SWC 还没跌到 80 以下，维克多的质押仓现在还撬不动。"
+                elif bool(ops.get("victor_takeover_done", False)):
+                    message = "维克多的质押仓已经被你动过一次了。"
+                else:
+                    ops["victor_takeover_done"] = True
+                    self.state["market_pressure"]["families"]["海藻资本"] = float(self.state["market_pressure"]["families"].get("海藻资本", 0.0)) - 0.25
+                    self.state["macro"]["worker_unrest"] = max(0, int(self.state["macro"].get("worker_unrest", 50)) - 4)
+                    victor = self._find_npc_by_name("维克多")
+                    if victor:
+                        victor["loyalty"] = max(0, int(victor.get("loyalty", 0)) - 18)
+                        victor["fear"] = min(100, int(victor.get("fear", 0)) + 12)
+                    message = "你强平了维克多的一部分质押盘。海藻资本的私保体系开始松动，第三夜的反扑会更弱。"
+                    self._push_system_news("维克多仓位被打穿", message, ["维克多", "暗池", "敌意收购"])
+                    success = True
+            case "policy_shield":
+                if tier_rank < 3:
+                    message = "政策保护伞需要黄金级账户。"
+                elif int(player.get("cash", 0)) < 20_000:
+                    message = "现金不足，没法让温斯顿替你按住治安法案。"
+                else:
+                    player["cash"] = int(player.get("cash", 0)) - 20_000
+                    self._set_stock_op_window("policy_shield_until_tick", 3)
+                    mayor = self._find_npc_by_name("温斯顿")
+                    if mayor:
+                        mayor["player_trust"] = min(100.0, float(mayor.get("player_trust", 0.0)) + 10.0)
+                        mayor["player_relation"] = int(mayor.get("player_relation", 0)) + 6
+                    message = "温斯顿替你签了紧急治安法案。接下来 3 个 AP 内，SUI 的自然升温会被硬压一半。"
+                    self._push_system_news("政策保护伞生效", message, ["温斯顿", "治安法案", "SUI"])
+                    success = True
+            case "hire_scar_cover":
+                if int(player.get("cash", 0)) < 5_000:
+                    message = "现金不足，刀疤不会白白替你站门。"
+                else:
+                    player["cash"] = int(player.get("cash", 0)) - 5_000
+                    self._set_stock_op_window("scar_cover_until_tick", 1)
+                    message = "刀疤接单了。接下来 1 个 AP 内，你在交易所的动作不会把街口的平民目光都引过来。"
+                    self._push_system_news("刀疤护盘", message, ["刀疤", "暗池", "护盘"])
+                    success = True
+            case _:
+                message = "未识别的金融操纵动作。"
+        ops["last_action"] = operation if success else str(ops.get("last_action", ""))
+        self.state["stock_exchange_feedback"] = message
+        self._check_stock_account_state(trigger=operation)
+        return ActionResult(message, self._snapshot_after_refresh(rebuild_agent_prompts=False))
+
     def _reprice_stock_after_trade(self, stock: dict[str, Any], trade_cash: float, direction: int) -> None:
         previous = int(stock.get("current_price", 0))
         current_price = max(1.0, float(stock.get("current_price", 1)))
@@ -2509,7 +3252,10 @@ class WorldEngine:
         mispricing = (current_price - reference_price) / max(reference_price, 1.0)
         factor = 1.0 + flow_ratio * 0.42 + existing_pressure * 0.08 - mispricing * 0.06
         factor = max(0.9, min(1.12, factor))
-        stock["current_price"] = max(3, int(round(current_price * factor)))
+        next_price = max(3, int(round(current_price * factor)))
+        if next_price == previous and abs(float(trade_cash)) >= current_price * 10.0:
+            next_price = max(3, previous + (1 if direction > 0 else -1))
+        stock["current_price"] = next_price
         stock["last_trade_price"] = int(stock["current_price"])
         stock["change_amount"] = int(stock["current_price"]) - int(stock.get("previous_close", previous))
         base = max(float(stock.get("previous_close", previous)), 1.0)
@@ -2521,6 +3267,7 @@ class WorldEngine:
             float(stock.get("trade_volume", 0)) / max(float(stock.get("free_float", 1)), 1.0),
             4,
         )
+        self._append_stock_history_point(str(stock.get("name", "")), int(stock["current_price"]))
 
     def _record_stock_trade(
         self,
@@ -2537,8 +3284,17 @@ class WorldEngine:
         stock = self._find_by_name(self.state.get("stocks", []), stock_name)
         if not stock:
             return
+        stock_name = str(stock.get("name", stock_name))
         quantity = max(1, int(quantity))
         total_amount = int(unit_price) * quantity
+        side = "buy" if direction > 0 else "sell"
+        label = f"{'买入' if direction > 0 else '卖出'} {stock_name} {quantity} 股 / {total_amount} 铜币"
+        if source == "player_short_open":
+            side = "short"
+            label = f"做空 {stock_name} {quantity} 股 / {total_amount} 铜币"
+        elif source == "player_short_cover":
+            side = "cover"
+            label = f"平空 {stock_name} {quantity} 股 / {total_amount} 铜币"
         stock["trade_volume"] = int(stock.get("trade_volume", 0)) + quantity
         stock["net_cash_flow"] = round(float(stock.get("net_cash_flow", 0.0)) + total_amount * (1 if direction > 0 else -1), 2)
         tape = list(self.state.get("stock_trade_tape", []))
@@ -2546,7 +3302,7 @@ class WorldEngine:
             0,
             {
                 "stock_name": stock_name,
-                "side": "buy" if direction > 0 else "sell",
+                "side": side,
                 "quantity": quantity,
                 "unit_price": int(unit_price),
                 "total_amount": total_amount,
@@ -2555,7 +3311,7 @@ class WorldEngine:
                 "actor_name": actor_name,
                 "source": source,
                 "clock": self._clock_label(),
-                "anonymous_label": f"{'买入' if direction > 0 else '卖出'} {stock_name} {quantity} 股 / {total_amount} 铜币",
+                "anonymous_label": label,
             },
         )
         self.state["stock_trade_tape"] = tape[:24]
@@ -2617,6 +3373,8 @@ class WorldEngine:
         return {"action": "hold", "stock_name": focus_name, "quantity": 0, "confidence": 0.32, "note": ""}
 
     def _apply_npc_trade_decision(self, npc: dict[str, Any], raw: Any, source: str = "rule") -> dict[str, Any] | None:
+        if not self._stock_market_is_open():
+            return None
         decision = self._coerce_trade_decision(raw, npc)
         if decision["action"] == "hold":
             decision = self._rule_npc_trade_decision(npc)
@@ -2625,6 +3383,7 @@ class WorldEngine:
         stock = self._find_by_name(self.state.get("stocks", []), stock_name)
         if not stock or action == "hold":
             return None
+        stock_name = str(stock.get("name", stock_name))
         holdings = {str(name): int(value) for name, value in dict(npc.get("stock_positions", {})).items()}
         unit_price = int(stock.get("current_price", 0))
         quantity = int(decision.get("quantity", 0))
@@ -2636,7 +3395,11 @@ class WorldEngine:
                 return None
             quantity = min(quantity, affordable)
             total_amount = unit_price * quantity
-            npc["cash"] = int(npc.get("cash", 0)) - total_amount
+            fee = self._record_stock_fee(total_amount, player_paid=False)
+            total_cost = total_amount + fee
+            if int(npc.get("cash", 0)) < total_cost:
+                return None
+            npc["cash"] = int(npc.get("cash", 0)) - total_cost
             holdings[stock_name] = holdings.get(stock_name, 0) + quantity
             self._record_stock_trade(actor_kind="npc", actor_id=str(npc.get("id", "")), actor_name=str(npc.get("name", "")), stock_name=stock_name, quantity=quantity, direction=1, unit_price=unit_price, source=source)
         else:
@@ -2646,7 +3409,8 @@ class WorldEngine:
             quantity = max(1, quantity or max(1, available // 3))
             quantity = min(quantity, available)
             total_amount = unit_price * quantity
-            npc["cash"] = int(npc.get("cash", 0)) + total_amount
+            fee = self._record_stock_fee(total_amount, player_paid=False)
+            npc["cash"] = int(npc.get("cash", 0)) + max(0, total_amount - fee)
             holdings[stock_name] = max(0, available - quantity)
             self._record_stock_trade(actor_kind="npc", actor_id=str(npc.get("id", "")), actor_name=str(npc.get("name", "")), stock_name=stock_name, quantity=quantity, direction=-1, unit_price=unit_price, source=source)
         npc["stock_positions"] = holdings
@@ -2678,12 +3442,13 @@ class WorldEngine:
         player = self.state["player"]
         stock = self._find_by_name(self.state["stocks"], stock_name)
         if not stock:
-            return ActionResult("没有这支股票。", self.snapshot())
+            return ActionResult("没有这支股票。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        stock_name = str(stock.get("name", stock_name))
         quantity = max(quantity, 1)
         cost = stock["current_price"] * quantity
         if direction > 0:
             if player["cash"] < cost:
-                return ActionResult("现金不足。", self.snapshot())
+                return ActionResult("现金不足。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
             player["cash"] -= cost
             player["stock_holdings"][stock_name] = player["stock_holdings"].get(stock_name, 0) + quantity
             if stock_name == "珊瑚金控":
@@ -2702,10 +3467,9 @@ class WorldEngine:
             self._bump_district_signal("交易所", "liquidity", 0.12 * quantity)
             self._bump_district_signal("交易所", "trade_heat", 0.08 * quantity)
             self._update_player_class()
-            self._refresh_derived_views()
-            return ActionResult(f"买入 {stock_name} x{quantity}。", self.snapshot())
+            return ActionResult(f"买入 {stock_name} x{quantity}。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
         if player["stock_holdings"].get(stock_name, 0) < quantity:
-            return ActionResult("持仓不足。", self.snapshot())
+            return ActionResult("持仓不足。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
         player["stock_holdings"][stock_name] -= quantity
         player["cash"] += cost
         self.state["demo_metrics"]["stock_trades"] = int(self.state["demo_metrics"].get("stock_trades", 0)) + quantity
@@ -2722,8 +3486,295 @@ class WorldEngine:
         self._bump_district_signal("交易所", "liquidity", 0.1 * quantity)
         self._bump_district_signal("交易所", "trade_heat", 0.06 * quantity)
         self._update_player_class()
-        self._refresh_derived_views()
-        return ActionResult(f"卖出 {stock_name} x{quantity}。", self.snapshot())
+        return ActionResult(f"卖出 {stock_name} x{quantity}。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+
+    def _trade_stock_v2(self, stock_name: str, quantity: int, direction: int) -> ActionResult:
+        player = self._ensure_player_financial_state()
+        stock = self._find_by_name(self.state["stocks"], stock_name)
+        if not stock:
+            self.state["stock_exchange_feedback"] = "没有这支股票。"
+            return ActionResult("没有这支股票。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        stock_name = str(stock.get("name", stock_name))
+        self._check_stock_account_state(trigger="trade_preview")
+        if bool(self.state.get("ending_state", {}).get("game_over", False)):
+            ending = dict(self.state.get("ending_state", {}))
+            return ActionResult(str(ending.get("body", "当前存档已经进入失败结局。")), self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        if bool(player.get("stock_account_locked", False)):
+            message = str(player.get("stock_account_lock_reason", "暗池交易权限已被冻结。"))
+            self.state["stock_exchange_feedback"] = message
+            return ActionResult(message, self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        if not self._stock_market_is_open():
+            message = f"交易所当前闭市，可交易时段为 {self._stock_market_session_label()}。"
+            self.state["stock_exchange_feedback"] = message
+            return ActionResult(message, self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        quantity = max(quantity, 1)
+        unit_price = int(stock.get("current_price", 0))
+        trade_value = unit_price * quantity
+        previous_tier_label = str(self._stock_account_tier().get("label", "青铜级"))
+        stealth_cover = self._stock_op_active("scar_cover_until_tick")
+        if direction > 0:
+            fee = self._record_stock_fee(trade_value, player_paid=True)
+            total_cost = trade_value + fee
+            cash_available = int(player.get("cash", 0))
+            shortfall = max(0, total_cost - cash_available)
+            if shortfall > 0 and shortfall > self._player_stock_buying_power():
+                self.state["stock_exchange_feedback"] = "现金和可用融资额度都不足，无法完成买入。"
+                return ActionResult("现金不足。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+            if shortfall > 0:
+                player["cash"] = 0
+                player["stock_margin_debt"] = self._player_stock_margin_debt() + shortfall
+            else:
+                player["cash"] = cash_available - total_cost
+            player["stock_holdings"][stock_name] = int(player["stock_holdings"].get(stock_name, 0)) + quantity
+            if str(stock.get("ticker", "")).upper() == "AMB":
+                self._increment_task_progress("swing_trade_media", str(stock.get("name", stock_name)), quantity)
+            self.state["demo_metrics"]["stock_trades"] = int(self.state["demo_metrics"].get("stock_trades", 0)) + quantity
+            self._record_stock_trade(
+                actor_kind="player",
+                actor_id="player",
+                actor_name="玩家",
+                stock_name=stock_name,
+                quantity=quantity,
+                direction=1,
+                unit_price=unit_price,
+                source="player_action",
+            )
+            if not stealth_cover:
+                self._bump_district_signal("交易所", "liquidity", 0.12 * quantity)
+                self._bump_district_signal("交易所", "trade_heat", 0.08 * quantity)
+            self._check_stock_account_state(trigger="buy_stock")
+            self._update_player_class()
+            tier_label = str(self._stock_account_tier().get("label", "青铜级"))
+            debt_now = self._player_stock_margin_debt()
+            debt_line = f" 当前融资负债 {debt_now}。" if debt_now > 0 else ""
+            downgrade_line = f" 账户已从 {previous_tier_label} 降到 {tier_label}。" if self._stock_tier_rank(tier_label) < self._stock_tier_rank(previous_tier_label) else ""
+            stealth_line = " 刀疤把交易所门口的人群视线都挡开了。" if stealth_cover else ""
+            self.state["stock_exchange_feedback"] = f"买入 {stock_name} x{quantity}，成交额 {trade_value} 铜币，萨姆抽成 {fee}。{debt_line}{downgrade_line}{stealth_line}".strip()
+            return ActionResult(f"买入 {stock_name} x{quantity}。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        if int(player["stock_holdings"].get(stock_name, 0)) < quantity:
+            self.state["stock_exchange_feedback"] = "持仓不足，无法完成卖出。"
+            return ActionResult("持仓不足。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        fee = self._record_stock_fee(trade_value, player_paid=True)
+        player["stock_holdings"][stock_name] = int(player["stock_holdings"].get(stock_name, 0)) - quantity
+        realized_cash = max(0, trade_value - fee)
+        margin_debt = self._player_stock_margin_debt()
+        paydown = min(margin_debt, realized_cash)
+        player["stock_margin_debt"] = margin_debt - paydown
+        player["cash"] = int(player.get("cash", 0)) + max(0, realized_cash - paydown)
+        self.state["demo_metrics"]["stock_trades"] = int(self.state["demo_metrics"].get("stock_trades", 0)) + quantity
+        self._record_stock_trade(
+            actor_kind="player",
+            actor_id="player",
+            actor_name="玩家",
+            stock_name=stock_name,
+            quantity=quantity,
+            direction=-1,
+            unit_price=unit_price,
+            source="player_action",
+        )
+        if not stealth_cover:
+            self._bump_district_signal("交易所", "liquidity", 0.1 * quantity)
+            self._bump_district_signal("交易所", "trade_heat", 0.06 * quantity)
+        self._check_stock_account_state(trigger="sell_stock")
+        self._update_player_class()
+        tier_label = str(self._stock_account_tier().get("label", "青铜级"))
+        downgrade_line = f" 账户已从 {previous_tier_label} 降到 {tier_label}。" if self._stock_tier_rank(tier_label) < self._stock_tier_rank(previous_tier_label) else ""
+        repay_line = f" 其中 {paydown} 已自动用于归还融资。" if paydown > 0 else ""
+        stealth_line = " 刀疤把交易所门口的人群视线都挡开了。" if stealth_cover else ""
+        self.state["stock_exchange_feedback"] = f"卖出 {stock_name} x{quantity}，回笼资金 {realized_cash} 铜币，萨姆抽成 {fee}。{repay_line}{downgrade_line}{stealth_line}".strip()
+        return ActionResult(f"卖出 {stock_name} x{quantity}。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+
+    def _trade_stock_v2(self, stock_name: str, quantity: int, direction: int, leverage: int = 1) -> ActionResult:
+        player = self._ensure_player_financial_state()
+        stock = self._resolve_stock_reference(stock_name)
+        if not stock:
+            self.state["stock_exchange_feedback"] = "没有这支股票。"
+            return ActionResult("没有这支股票。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        stock_name = str(stock.get("name", stock_name))
+        self._check_stock_account_state(trigger="trade_preview")
+        if bool(self.state.get("ending_state", {}).get("game_over", False)):
+            ending = dict(self.state.get("ending_state", {}))
+            return ActionResult(str(ending.get("body", "当前存档已经进入失败结局。")), self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        if bool(player.get("stock_account_locked", False)):
+            message = str(player.get("stock_account_lock_reason", "暗池交易权限已被冻结。"))
+            self.state["stock_exchange_feedback"] = message
+            return ActionResult(message, self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        if not self._stock_market_is_open():
+            message = f"交易所当前休市，可交易时段为 {self._stock_market_session_label()}。"
+            self.state["stock_exchange_feedback"] = message
+            return ActionResult(message, self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        quantity = max(quantity, 1)
+        leverage = max(1, min(int(leverage), int(self._stock_account_tier().get("max_leverage", 10))))
+        unit_price = int(stock.get("current_price", 0))
+        trade_value = unit_price * quantity
+        previous_tier_label = str(self._stock_account_tier().get("label", "青铜级"))
+        stealth_cover = self._stock_op_active("scar_cover_until_tick")
+        if direction > 0:
+            fee = self._record_stock_fee(trade_value, player_paid=True)
+            total_cost = trade_value + fee
+            cash_available = int(player.get("cash", 0))
+            shortfall = max(0, total_cost - cash_available)
+            if trade_value > self._player_stock_buying_power(leverage):
+                self.state["stock_exchange_feedback"] = "这笔买入超过了当前股数和杠杆允许的敞口。"
+                return ActionResult("买入力度超过可用杠杆。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+            if shortfall > 0 and shortfall > self._player_stock_buying_power(leverage):
+                self.state["stock_exchange_feedback"] = "现金和可用融资额度都不足，无法完成买入。"
+                return ActionResult("现金不足。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+            if shortfall > 0:
+                player["cash"] = 0
+                player["stock_margin_debt"] = self._player_stock_margin_debt() + shortfall
+            else:
+                player["cash"] = cash_available - total_cost
+            player["stock_holdings"][stock_name] = int(player["stock_holdings"].get(stock_name, 0)) + quantity
+            if str(stock.get("ticker", "")).upper() == "AMB":
+                self._increment_task_progress("swing_trade_media", str(stock.get("name", stock_name)), quantity)
+            self.state["demo_metrics"]["stock_trades"] = int(self.state["demo_metrics"].get("stock_trades", 0)) + quantity
+            self._record_stock_trade(
+                actor_kind="player",
+                actor_id="player",
+                actor_name="玩家",
+                stock_name=stock_name,
+                quantity=quantity,
+                direction=1,
+                unit_price=unit_price,
+                source="player_action",
+            )
+            if not stealth_cover:
+                self._bump_district_signal("交易所", "liquidity", 0.12 * quantity)
+                self._bump_district_signal("交易所", "trade_heat", 0.08 * quantity)
+            self._check_stock_account_state(trigger="buy_stock")
+            self._update_player_class()
+            tier_label = str(self._stock_account_tier().get("label", "青铜级"))
+            debt_now = self._player_stock_margin_debt()
+            debt_line = f" 当前融资负债 {debt_now}。" if debt_now > 0 else ""
+            downgrade_line = f" 账户已从 {previous_tier_label} 降到 {tier_label}。" if self._stock_tier_rank(tier_label) < self._stock_tier_rank(previous_tier_label) else ""
+            stealth_line = " 刀疤把交易所门口的视线都挡开了。" if stealth_cover else ""
+            self.state["stock_exchange_feedback"] = f"买入 {stock_name} x{quantity}，成交额 {trade_value} 铜币，杠杆 {leverage}x，萨姆抽成 {fee}。{debt_line}{downgrade_line}{stealth_line}".strip()
+            return ActionResult(f"买入 {stock_name} x{quantity}。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        if int(player["stock_holdings"].get(stock_name, 0)) < quantity:
+            self.state["stock_exchange_feedback"] = "持仓不足，无法完成卖出。"
+            return ActionResult("持仓不足。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        fee = self._record_stock_fee(trade_value, player_paid=True)
+        player["stock_holdings"][stock_name] = int(player["stock_holdings"].get(stock_name, 0)) - quantity
+        realized_cash = max(0, trade_value - fee)
+        margin_debt = self._player_stock_margin_debt()
+        paydown = min(margin_debt, realized_cash)
+        player["stock_margin_debt"] = margin_debt - paydown
+        player["cash"] = int(player.get("cash", 0)) + max(0, realized_cash - paydown)
+        self.state["demo_metrics"]["stock_trades"] = int(self.state["demo_metrics"].get("stock_trades", 0)) + quantity
+        self._record_stock_trade(
+            actor_kind="player",
+            actor_id="player",
+            actor_name="玩家",
+            stock_name=stock_name,
+            quantity=quantity,
+            direction=-1,
+            unit_price=unit_price,
+            source="player_action",
+        )
+        if not stealth_cover:
+            self._bump_district_signal("交易所", "liquidity", 0.1 * quantity)
+            self._bump_district_signal("交易所", "trade_heat", 0.06 * quantity)
+        self._check_stock_account_state(trigger="sell_stock")
+        self._update_player_class()
+        tier_label = str(self._stock_account_tier().get("label", "青铜级"))
+        downgrade_line = f" 账户已从 {previous_tier_label} 降到 {tier_label}。" if self._stock_tier_rank(tier_label) < self._stock_tier_rank(previous_tier_label) else ""
+        repay_line = f" 其中 {paydown} 已自动用于归还融资。" if paydown > 0 else ""
+        stealth_line = " 刀疤把交易所门口的视线都挡开了。" if stealth_cover else ""
+        self.state["stock_exchange_feedback"] = f"卖出 {stock_name} x{quantity}，回笼资金 {realized_cash} 铜币，萨姆抽成 {fee}。{repay_line}{downgrade_line}{stealth_line}".strip()
+        return ActionResult(f"卖出 {stock_name} x{quantity}。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+
+    def _trade_stock_short_v2(self, stock_name: str, quantity: int, direction: int, leverage: int = 1) -> ActionResult:
+        player = self._ensure_player_financial_state()
+        stock = self._resolve_stock_reference(stock_name)
+        if not stock:
+            self.state["stock_exchange_feedback"] = "没有这支股票。"
+            return ActionResult("没有这支股票。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        stock_name = str(stock.get("name", stock_name))
+        self._check_stock_account_state(trigger="trade_preview")
+        if bool(self.state.get("ending_state", {}).get("game_over", False)):
+            ending = dict(self.state.get("ending_state", {}))
+            return ActionResult(str(ending.get("body", "当前存档已经进入失败结局。")), self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        if bool(player.get("stock_account_locked", False)):
+            message = str(player.get("stock_account_lock_reason", "暗池交易权限已被冻结。"))
+            self.state["stock_exchange_feedback"] = message
+            return ActionResult(message, self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        if not self._stock_market_is_open():
+            message = f"交易所当前休市，可交易时段为 {self._stock_market_session_label()}。"
+            self.state["stock_exchange_feedback"] = message
+            return ActionResult(message, self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        quantity = max(quantity, 1)
+        leverage = max(1, min(int(leverage), int(self._stock_account_tier().get("max_leverage", 10))))
+        unit_price = int(stock.get("current_price", 0))
+        trade_value = unit_price * quantity
+        stealth_cover = self._stock_op_active("scar_cover_until_tick")
+        current_short = dict(player.get("stock_short_positions", {}).get(stock_name, {"quantity": 0, "avg_price": 0.0}))
+        short_qty = int(current_short.get("quantity", 0))
+        short_avg_price = float(current_short.get("avg_price", 0.0))
+        if direction > 0:
+            if trade_value > self._player_stock_buying_power(leverage):
+                self.state["stock_exchange_feedback"] = "这笔做空超过了当前股数和杠杆允许的敞口。"
+                return ActionResult("做空力度超过可用杠杆。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+            fee = self._record_stock_fee(trade_value, player_paid=True)
+            proceeds = max(0, trade_value - fee)
+            player["cash"] = int(player.get("cash", 0)) + proceeds
+            combined_qty = short_qty + quantity
+            combined_avg = ((short_avg_price * short_qty) + (unit_price * quantity)) / max(combined_qty, 1)
+            player["stock_short_positions"][stock_name] = {"quantity": combined_qty, "avg_price": round(combined_avg, 3)}
+            self._record_stock_trade(
+                actor_kind="player",
+                actor_id="player",
+                actor_name="玩家",
+                stock_name=stock_name,
+                quantity=quantity,
+                direction=-1,
+                unit_price=unit_price,
+                source="player_short_open",
+            )
+            if not stealth_cover:
+                self._bump_district_signal("交易所", "liquidity", 0.11 * quantity)
+                self._bump_district_signal("交易所", "trade_heat", 0.09 * quantity)
+            self._check_stock_account_state(trigger="short_stock")
+            stealth_line = " 刀疤把交易所门口的视线都挡开了。" if stealth_cover else ""
+            self.state["stock_exchange_feedback"] = f"做空 {stock_name} x{quantity}，名义金额 {trade_value} 铜币，杠杆 {leverage}x，萨姆抽成 {fee}。{stealth_line}".strip()
+            return ActionResult(f"做空 {stock_name} x{quantity}。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        if short_qty < quantity:
+            self.state["stock_exchange_feedback"] = "空仓不足，无法平空。"
+            return ActionResult("空仓不足。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        fee = self._record_stock_fee(trade_value, player_paid=True)
+        total_cost = trade_value + fee
+        cash_available = int(player.get("cash", 0))
+        shortfall = max(0, total_cost - cash_available)
+        if shortfall > 0:
+            player["cash"] = 0
+            player["stock_margin_debt"] = self._player_stock_margin_debt() + shortfall
+        else:
+            player["cash"] = cash_available - total_cost
+        remaining_qty = short_qty - quantity
+        if remaining_qty > 0:
+            player["stock_short_positions"][stock_name] = {"quantity": remaining_qty, "avg_price": short_avg_price}
+        else:
+            player["stock_short_positions"][stock_name] = {"quantity": 0, "avg_price": 0.0}
+        pnl = int(round((short_avg_price - unit_price) * quantity))
+        self._record_stock_trade(
+            actor_kind="player",
+            actor_id="player",
+            actor_name="玩家",
+            stock_name=stock_name,
+            quantity=quantity,
+            direction=1,
+            unit_price=unit_price,
+            source="player_short_cover",
+        )
+        if not stealth_cover:
+            self._bump_district_signal("交易所", "liquidity", 0.09 * quantity)
+            self._bump_district_signal("交易所", "trade_heat", 0.05 * quantity)
+        self._check_stock_account_state(trigger="cover_short")
+        debt_now = self._player_stock_margin_debt()
+        debt_line = f" 当前融资负债 {debt_now}。" if debt_now > 0 else ""
+        stealth_line = " 刀疤把交易所门口的视线都挡开了。" if stealth_cover else ""
+        self.state["stock_exchange_feedback"] = f"平空 {stock_name} x{quantity}，成交额 {trade_value} 铜币，盈亏 {pnl}，萨姆抽成 {fee}。{debt_line}{stealth_line}".strip()
+        return ActionResult(f"平空 {stock_name} x{quantity}。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
 
     def _accept_task(self, task_id: str) -> ActionResult:
         player = self.state["player"]
@@ -2875,7 +3926,7 @@ class WorldEngine:
         self.state["global_news"].insert(0, generated)
         self.state["global_news"] = self.state["global_news"][:8]
 
-    def _generate_ai_pulse(self, trigger: str) -> None:
+    def _generate_ai_pulse(self, trigger: str, allow_live_llm_override: bool | None = None) -> None:
         self.state["local_broadcasts"] = []
         allow_boot_spread = trigger != "boot"
         for npc in self.state["npcs"]:
@@ -2884,10 +3935,7 @@ class WorldEngine:
             if allow_boot_spread:
                 self._apply_local_hearing(npc)
                 self._check_local_escalation(npc)
-        use_live_llm = (
-            not self._is_background_scene_pulse(trigger)
-            or self._full_scheduled_llm_mode()
-        )
+        use_live_llm = self._allow_live_pulse_llm(trigger) if allow_live_llm_override is None else bool(allow_live_llm_override)
         if use_live_llm:
             self._apply_llm_pulse_brief(trigger)
             self._apply_scene_director_note(trigger)
@@ -3116,6 +4164,13 @@ class WorldEngine:
     @staticmethod
     def _is_background_scene_pulse(trigger: str) -> bool:
         return str(trigger or "") in {"scheduled", "scheduled_scene", "manual_scene"}
+
+    def _allow_live_pulse_llm(self, trigger: str) -> bool:
+        if self._is_background_scene_pulse(trigger) and not self._full_scheduled_llm_mode():
+            return False
+        if self._full_scheduled_llm_mode():
+            return True
+        return self.ark.enabled
 
     def _full_scheduled_llm_mode(self) -> bool:
         return "unittest" in sys.modules or os.getenv("SHELL_MARKET_FULL_SCHEDULED_LLM", "0") == "1"
@@ -4156,12 +5211,18 @@ class WorldEngine:
             },
         ]
 
-    def _refresh_derived_views(self) -> None:
+    def _refresh_derived_views(self, rebuild_agent_prompts: bool = True) -> None:
         self.state["headline_news"] = self.state["global_news"][:3]
         self.state["house_states"] = self._build_house_states()
         self._update_player_class()
         collective_profile = copy.deepcopy(self._refresh_player_collective_profile())
         self.state["player_collective_profile"] = collective_profile
+        reputation_tracks, shadow_reputation = self._derive_story_reputation()
+        metrics = self._story_metrics_state()
+        metrics["reputation"] = copy.deepcopy(reputation_tracks)
+        metrics["shadow_reputation"] = copy.deepcopy(shadow_reputation)
+        self.state["player"]["reputation_tracks"] = copy.deepcopy(reputation_tracks)
+        self.state["player"]["shadow_reputation"] = copy.deepcopy(shadow_reputation)
         self.state["population_bias"] = self._build_population_bias()
         self._rebuild_company_states()
         self._rebuild_family_moves()
@@ -4183,19 +5244,21 @@ class WorldEngine:
             stock["change_amount"] = int(stock.get("current_price", 0)) - int(stock.get("previous_close", stock.get("base_price", 0)))
             stock["change_pct"] = round((float(stock.get("current_price", 0)) - base) / base, 4)
         self._rebuild_stock_holder_registry()
+        self.state["stock_exchange_view"] = self._build_stock_exchange_view()
         for npc in self.state["npcs"]:
-            npc["agent_prompt"] = self._npc_agent_prompt(npc)
-            npc["agent_tool_policy"] = self._npc_tool_policy(npc)
-            npc["agent_policy"] = {
-                **npc.get("agent_policy", {}),
-                "social_style": self._npc_social_style(npc),
-                "market_style": self._npc_market_style(npc),
-                "agenda": self._npc_agent_agenda(npc),
-                "budget_weight": round(max(0.4, min(1.8, self._npc_daily_agent_budget(npc) / 6.0)), 2),
-                "topic_digest": self._npc_topic_digest(npc),
-                "norm_digest": self._npc_norm_digest(npc),
-                "collective_digest": self._npc_collective_digest(npc),
-            }
+            if rebuild_agent_prompts or not str(npc.get("agent_prompt", "")).strip():
+                npc["agent_prompt"] = self._npc_agent_prompt(npc)
+                npc["agent_tool_policy"] = self._npc_tool_policy(npc)
+                npc["agent_policy"] = {
+                    **npc.get("agent_policy", {}),
+                    "social_style": self._npc_social_style(npc),
+                    "market_style": self._npc_market_style(npc),
+                    "agenda": self._npc_agent_agenda(npc),
+                    "budget_weight": round(max(0.4, min(1.8, self._npc_daily_agent_budget(npc) / 6.0)), 2),
+                    "topic_digest": self._npc_topic_digest(npc),
+                    "norm_digest": self._npc_norm_digest(npc),
+                    "collective_digest": self._npc_collective_digest(npc),
+                }
         self.state["npc_cards"] = self._build_npc_cards()
         self.state["local_rumor"] = copy.deepcopy(self.state.get("rumor_log", [])[:8])
         self.state["city_news"] = self._build_city_news()
@@ -4259,6 +5322,15 @@ class WorldEngine:
                 f"{row.get('label', '')}:{row.get('resolution_label', '')}"
                 for row in self.state.get("collective_outcomes", [])[:2]
             ),
+            "reputation_brief": " / ".join(f"{key}:{value}" for key, value in reputation_tracks.items()),
+            "shadow_brief": " / ".join(
+                [
+                    f"SUI:{shadow_reputation.get('SUI', 15)}",
+                    f"ST:{shadow_reputation.get('ST', 1.0)}",
+                    f"WL:{shadow_reputation.get('WL', 1)}",
+                    f"警局:{shadow_reputation.get('police_side', '摇摆观望')}",
+                ]
+            ),
             "last_scene_capture_at": self.state.get("last_scene_capture_at", "未收到"),
         }
         player = self.state["player"]
@@ -4313,6 +5385,8 @@ class WorldEngine:
             "ai_focus": str(self.state.get("llm_pulse_summary", "")),
             "market_note": str(self.state.get("llm_market_note", "")),
             "market_tape": str(latest_trade.get("anonymous_label", "")),
+            "reputation_flash": self.state["macro_summary"]["reputation_brief"],
+            "shadow_flash": self.state["macro_summary"]["shadow_brief"],
         }
         self._snapshot_cache = copy.deepcopy(self.state)
 
@@ -5887,12 +6961,16 @@ class WorldEngine:
         response_share = len(self._dedupe_id_list(action.get("response_actor_ids", []), limit=12)) / potential_size
         mode_bias = 0.16 if str(action.get("response_mode", "")) == "suppress" else -0.04 if str(action.get("response_mode", "")) == "negotiate" else 0.03
         player_bias = float(action.get("player_suppression", 0.0)) * 0.08 - float(action.get("player_support", 0.0)) * 0.03 - float(action.get("player_mediation", 0.0)) * 0.05
+        takeover_drag = 0.0
+        if bool(self._stock_ops_state().get("victor_takeover_done", False)) and str(action.get("district", "")) in {"工厂区", "交易所", "富人区"}:
+            takeover_drag = 0.18
         return round(
             self._clamp(
                 response_share * 0.36
                 + float(action.get("risk", 0.0)) * 0.24
                 + mode_bias
-                + player_bias,
+                + player_bias
+                - takeover_drag,
                 -0.2,
                 1.4,
             ),
@@ -6593,6 +7671,10 @@ class WorldEngine:
 
     def _apply_intraday_market_move(self, reason: str, decay: float) -> None:
         moved: list[str] = []
+        _, shadow = self._derive_story_reputation()
+        st = float(shadow.get("ST", 1.0))
+        sui = float(shadow.get("SUI", 15.0))
+        s_dbh = int(shadow.get("S_DBH", 10))
         for good in self.state["goods"]:
             pressure = float(self.state["market_pressure"]["goods"].get(good["name"], 0.0))
             if abs(pressure) < 0.015:
@@ -6613,7 +7695,19 @@ class WorldEngine:
             self.state["market_pressure"]["goods"][good["name"]] = pressure * decay
         for stock in self.state["stocks"]:
             pressure = float(self.state["market_pressure"]["stocks"].get(stock["name"], 0.0))
-            if abs(pressure) < 0.015:
+            ticker = str(stock.get("ticker", "")).upper()
+            story_bias = 0.0
+            if ticker == "SWC":
+                story_bias += 0.012 + max(0.0, st - 1.0) * 0.01
+                story_bias -= max(0.0, sui - 70.0) * 0.0007
+            elif ticker == "TSL":
+                story_bias += 0.016 if s_dbh > 60 else 0.0
+                story_bias -= max(0.0, sui - 72.0) * 0.0012
+            elif ticker == "AMB":
+                story_bias += 0.012 if sui < 35.0 else -0.012 - max(0.0, st - 1.3) * 0.01
+            effective_pressure = pressure + story_bias
+            if abs(effective_pressure) < 0.015:
+                self._append_stock_history_point(str(stock.get("name", "")), int(stock.get("current_price", 0)))
                 continue
             previous = int(stock["current_price"])
             reference_price = float(stock.get("reference_price", stock["current_price"]))
@@ -6621,13 +7715,18 @@ class WorldEngine:
             mispricing = (float(stock["current_price"]) - reference_price) / max(reference_price, 1.0)
             interest_drag = max(0.0, float(self.state.get("macro", {}).get("interest_rate", 4.0)) - 4.2) * 0.006
             profit_taking = max(0.0, mispricing - 0.18) * 0.24
-            factor = 1.0 + pressure * 0.14 + self.random.uniform(-0.012, 0.012) - mispricing * 0.16 - interest_drag - profit_taking
+            factor = 1.0 + effective_pressure * 0.14 + self.random.uniform(-0.012, 0.012) - mispricing * 0.16 - interest_drag - profit_taking
             factor = max(0.9, min(1.1, factor))
             stock["current_price"] = max(3, int(round(stock["current_price"] * factor)))
             stock["reference_price"] = round(reference_price * 0.992 + float(stock["current_price"]) * 0.008, 3)
             stock["market_sentiment"] = "乐观" if stock["current_price"] > previous else "恐慌" if stock["current_price"] < previous else "谨慎"
+            move_ratio = abs(int(stock["current_price"]) - previous) / float(max(previous, 1))
+            held = int(self._ensure_player_financial_state().get("stock_holdings", {}).get(str(stock.get("name", "")), 0))
+            if sui >= 80.0 and move_ratio >= 0.10 and held > 0 and self.random.random() < 0.5:
+                self._force_dark_pool_auto_close(stock, "SUI 风险风控")
             if stock["current_price"] != previous:
                 moved.append(f"{stock['name']}{'涨' if stock['current_price'] > previous else '跌'}到{stock['current_price']}")
+            self._append_stock_history_point(str(stock.get("name", "")), int(stock["current_price"]))
             self.state["market_pressure"]["stocks"][stock["name"]] = pressure * decay
         if moved and reason in {"gather_info", "player_talk", "ai_pulse", "npc_conversation"}:
             self.state["global_news"].insert(
@@ -6671,11 +7770,51 @@ class WorldEngine:
             "approaches": ["cautious", "friendly", "hardball"],
         }
 
+    def _select_player_talk_topic(
+        self,
+        npc: dict[str, Any],
+        topic_id: str,
+        district_name: str,
+        player_input: str = "",
+        intent: str = "",
+    ) -> dict[str, Any]:
+        resolved = self._resolve_talk_topic(npc, topic_id, district_name)
+        if topic_id:
+            return resolved
+        npc_topics = self._talk_topics_for_npc(str(npc.get("id", "")), district_name)
+        personal_topics = self._npc_personal_topics(npc)
+        hint = f"{player_input} {intent}".lower()
+        domains = {str(value) for value in npc.get("information_domain", [])}
+        role = str(npc.get("role", ""))
+        market_roles = {"投机者", "银行经理", "代理人", "记者", "老板"}
+        market_hint = any(token in hint for token in ["票", "股", "盘口", "仓", "价格", "涨", "跌", "做局", "利息", "放风"])
+        wants_market = market_hint or district_name == "交易所" or "stock" in domains or role in market_roles
+        wants_actor = any(token in hint for token in ["谁", "哪家", "哪边", "做局", "放风", "护盘"])
+        if wants_market:
+            for topic in personal_topics:
+                if str(topic.get("kind", "")) == "position":
+                    return topic
+            for topic in npc_topics:
+                if str(topic.get("kind", "")) in {"asset", "finance", "company", "institution", "position"}:
+                    return topic
+        if wants_actor:
+            for topic in npc_topics:
+                if str(topic.get("kind", "")) in {"institution", "company", "family", "finance", "asset"}:
+                    return topic
+        if str(resolved.get("id", "")) == "generic_wind" or str(resolved.get("kind", "")) == "panic":
+            if personal_topics:
+                return personal_topics[0]
+            for topic in npc_topics:
+                if str(topic.get("kind", "")) != "panic":
+                    return topic
+        return resolved
+
     def _evaluate_talk_approach(self, npc: dict[str, Any], topic: dict[str, Any], approach: str) -> tuple[int, float, str]:
         relation = int(npc.get("player_relation", 0))
         role = str(npc.get("role", ""))
         memory = self._npc_player_memory(npc)
         favorability = self._npc_favorability_state(npc)
+        profile = self._npc_prompt_profile(npc)
         sensitivity = 0
         if topic.get("kind") in {"family", "panic", "company"}:
             sensitivity += 1
@@ -7059,7 +8198,7 @@ class WorldEngine:
         return "还在观察你"
 
     def _player_total_wealth(self) -> int:
-        player = self.state.get("player", {})
+        player = self._ensure_player_financial_state()
         goods_rows = self.state.get("goods", [])
         stock_rows = self.state.get("stocks", [])
         goods_value = sum(
@@ -7070,7 +8209,7 @@ class WorldEngine:
             int(player.get("stock_holdings", {}).get(str(row.get("name", "")), 0)) * int(row.get("current_price", 0))
             for row in stock_rows
         )
-        return int(player.get("cash", 0)) + goods_value + stock_value
+        return int(player.get("cash", 0)) + goods_value + stock_value - self._player_stock_short_exposure() - self._player_stock_margin_debt()
 
     def _player_collective_bias_for_npc(self, npc: dict[str, Any]) -> float:
         profile = self.state.get("player", {}).get("collective_profile", {})
@@ -7261,6 +8400,7 @@ class WorldEngine:
     def _npc_city_summary(self, npc: dict[str, Any]) -> dict[str, Any]:
         district_name = str(npc.get("district", ""))
         macro = self.state.get("macro", {})
+        story_metrics = self._story_metrics_state()
         lead_topic = next(iter(self._active_public_topics(limit=2, district_name=district_name)), {})
         lead_collective = next(iter(self._active_collective_actions_view(limit=2, district_name=district_name)), {})
         district_bias = dict(self.state.get("population_bias", {}).get("districts", {}).get(district_name, {}))
@@ -7273,6 +8413,8 @@ class WorldEngine:
             "worker_unrest": int(macro.get("worker_unrest", 50)),
             "top_topic": str(lead_topic.get("label", "")),
             "top_collective": str(lead_collective.get("label", "")),
+            "reputation": copy.deepcopy(story_metrics.get("reputation", {})),
+            "shadow_reputation": copy.deepcopy(story_metrics.get("shadow_reputation", {})),
             "active_norms": self._active_norms_view(limit=3, district_name=district_name),
             "population_bias": district_bias,
         }
@@ -7292,15 +8434,25 @@ class WorldEngine:
 
     def _npc_llm_sections(self, npc: dict[str, Any], topic: dict[str, Any] | None = None) -> dict[str, Any]:
         favorability = self._npc_favorability_state(npc)
+        profile = self._npc_prompt_profile(npc)
+        story_metrics = self._story_metrics_state()
         return {
             "who_you_are": {
                 "name": str(npc.get("name", "")),
                 "title": str(npc.get("title", npc.get("role", ""))),
                 "role": str(npc.get("role", "")),
                 "class": str(npc.get("class", "")),
+                "camp": str(npc.get("camp", npc.get("family_affiliation", ""))),
+                "route_alignment": str(npc.get("route_alignment", "")),
                 "family": str(npc.get("family_affiliation", "")) or "无",
                 "risk_preference": float(npc.get("risk_preference", 40.0)),
                 "political_stance": str(npc.get("political_stance", "self_preservation")),
+                "public_mask": str(profile.get("public_mask", "")),
+                "core_drive": str(profile.get("core_drive", "")),
+                "current_secret": str(profile.get("current_secret", "")),
+                "route_stance": str(profile.get("route_stance", "")),
+                "leverage_points": copy.deepcopy(profile.get("leverage_points", [])),
+                "tone_notes": str(profile.get("tone_notes", "")),
                 "persona_brief": self._npc_persona_brief(npc),
             },
             "current_status": {
@@ -7316,11 +8468,20 @@ class WorldEngine:
                 "work_status": str(npc.get("activity", "")),
                 "stock_positions": copy.deepcopy(npc.get("stock_positions", {})),
                 "favorability_state": favorability,
+                "story_metrics": {
+                    "reputation": copy.deepcopy(story_metrics.get("reputation", {})),
+                    "shadow_reputation": copy.deepcopy(story_metrics.get("shadow_reputation", {})),
+                },
                 "housing": {
                     "home_building_id": str(npc.get("home_building_id", npc.get("home_id", ""))),
                     "home_subregion_id": str(npc.get("home_subregion_id", "")),
                     "home_mode": str(npc.get("home_mode", "doorstep")),
                     "schedule_anchor_type": str(npc.get("schedule_anchor_type", "")),
+                },
+                "trigger_conditions": {
+                    "leak_triggers": copy.deepcopy(profile.get("leak_triggers", [])),
+                    "betrayal_triggers": copy.deepcopy(profile.get("betrayal_triggers", [])),
+                    "action_triggers": copy.deepcopy(profile.get("action_triggers", [])),
                 },
             },
             "recent_experiences": {
@@ -7328,9 +8489,106 @@ class WorldEngine:
                 "salient_memories": self._local_memory_view(npc, topic_id=str((topic or {}).get("id", "")), limit=4),
                 "reflection_summary": self._npc_reflection_summary(npc, topic),
             },
-            "people_and_relations": self._npc_people_and_relations(npc, limit=8),
+            "people_and_relations": {
+                "contacts": self._npc_people_and_relations(npc, limit=8),
+                "trusted_people": copy.deepcopy(profile.get("trusted_people", [])),
+                "watch_people": copy.deepcopy(profile.get("watch_people", [])),
+                "relationship_hooks": copy.deepcopy(profile.get("relationship_hooks", [])),
+            },
             "city_summary": self._npc_city_summary(npc),
             "allowed_actions": self._npc_allowed_actions(npc, topic),
+        }
+
+    def _dialogue_listener_brief(self, npc: dict[str, Any]) -> dict[str, Any]:
+        position_kind, position_name, position_qty, position_bias = self._dominant_position(npc)
+        return {
+            "name": str(npc.get("name", "")),
+            "title": str(npc.get("title", npc.get("role", ""))),
+            "role": str(npc.get("role", "")),
+            "district": str(npc.get("district", "")),
+            "family": str(npc.get("family_affiliation", "")) or "无",
+            "camp": str(npc.get("camp", "")),
+            "mood": str(npc.get("mood", "")),
+            "current_goal": str(npc.get("current_goal", "")),
+            "stance": str(npc.get("stance", "")),
+            "cash": int(npc.get("cash", 0)),
+            "debt": int(npc.get("debt", 0)),
+            "hunger": int(npc.get("hunger", 0)),
+            "position": {
+                "kind": position_kind,
+                "name": position_name,
+                "quantity": int(position_qty),
+                "bias": position_bias,
+            },
+        }
+
+    def _dialogue_listener_sections(self, npc: dict[str, Any], topic: dict[str, Any] | None = None) -> dict[str, Any]:
+        full = self._npc_llm_sections(npc, topic)
+        who = full.get("who_you_are", {})
+        status = full.get("current_status", {})
+        recent = full.get("recent_experiences", {})
+        relations = full.get("people_and_relations", {})
+        city = full.get("city_summary", {})
+        favorability = status.get("favorability_state", {})
+        recent_events = [
+            str(row.get("summary", "")).strip()
+            for row in recent.get("recent_events", [])
+            if isinstance(row, dict) and str(row.get("summary", "")).strip()
+        ][:2]
+        salient_memories = [
+            str(row.get("summary", "")).strip()
+            for row in recent.get("salient_memories", [])
+            if isinstance(row, dict) and str(row.get("summary", "")).strip()
+        ][:1]
+        stock_signals = {
+            key: value
+            for key, value in copy.deepcopy(city.get("stocks", {})).items()
+        }
+        story_pulse = {
+            "SUI": dict(city.get("shadow_reputation", {})).get("SUI", 15),
+            "ST": dict(city.get("shadow_reputation", {})).get("ST", 1.0),
+            "WL": dict(city.get("shadow_reputation", {})).get("WL", 1),
+        }
+        player_memory = self._npc_player_memory(npc)
+        return {
+            "who_you_are": {
+                "name": str(who.get("name", "")),
+                "title": str(who.get("title", "")),
+                "role": str(who.get("role", "")),
+                "camp": str(who.get("camp", "")),
+                "route_alignment": str(who.get("route_alignment", "")),
+                "public_mask": str(who.get("public_mask", "")),
+                "core_drive": str(who.get("core_drive", "")),
+                "current_secret": str(who.get("current_secret", "")),
+            },
+            "current_status": {
+                "cash": int(status.get("cash", 0)),
+                "work_status": str(status.get("work_status", "")),
+                "speech_register": str(favorability.get("speech_register", "")),
+                "disclosure_willingness": float(favorability.get("disclosure_willingness", 0.0)),
+                "trust_streak": int(player_memory.get("trust_streak", 0)),
+            },
+            "recent_experiences": {
+                "recent_events": recent_events,
+                "salient_memories": salient_memories,
+            },
+            "people_and_relations": {
+                "trusted_people": copy.deepcopy(relations.get("trusted_people", []))[:1],
+                "watch_people": copy.deepcopy(relations.get("watch_people", []))[:2],
+                "relationship_hooks": copy.deepcopy(relations.get("relationship_hooks", []))[:2],
+            },
+            "city_summary": {
+                "district": str(city.get("district", "")),
+                "stocks": stock_signals,
+                "top_topic": str(city.get("top_topic", "")),
+                "top_collective": str(city.get("top_collective", "")),
+                "story_pulse": story_pulse,
+                "active_norms": [
+                    str(row.get("text", "")).strip()
+                    for row in city.get("active_norms", [])
+                    if isinstance(row, dict) and str(row.get("text", "")).strip()
+                ][:1],
+            },
         }
 
     def _npc_market_tilt(self, npc: dict[str, Any]) -> str:
@@ -7608,10 +8866,13 @@ class WorldEngine:
         return f"{row['name']} {mood} {row['current_price']}"
 
     def _update_player_class(self) -> None:
-        player = self.state["player"]
+        player = self._ensure_player_financial_state()
+        if str(player.get("financial_route", "")) == "负债工贼":
+            player["class_position"] = "负债工贼"
+            return
         goods_value = sum(int(good.get("current_price", 0)) * int(player["goods_inventory"].get(good["name"], 0)) for good in self.state["goods"])
         stocks_value = sum(int(stock.get("current_price", 0)) * int(player["stock_holdings"].get(stock["name"], 0)) for stock in self.state["stocks"])
-        total_wealth = int(player.get("cash", 0)) + goods_value + stocks_value
+        total_wealth = int(player.get("cash", 0)) + goods_value + stocks_value - self._player_stock_margin_debt()
         if total_wealth >= 120 or int(player.get("reputation", 0)) >= 28:
             player["class_position"] = "街头投机客"
         elif total_wealth >= 70 or int(player.get("credit", 0)) >= 35:
@@ -7636,8 +8897,15 @@ class WorldEngine:
         return "normal"
 
     def _find_by_name(self, rows: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
+        needle = str(name).strip()
         for row in rows:
-            if row["name"] == name:
+            if row["name"] == needle:
+                return row
+            if str(row.get("display_name", "")).strip() == needle:
+                return row
+            if str(row.get("ticker", "")).strip().upper() == needle.upper():
+                return row
+            if needle in [str(value).strip() for value in row.get("legacy_names", [])]:
                 return row
         return None
 
@@ -8908,6 +10176,11 @@ class WorldEngine:
         topic_digest = self._npc_topic_digest(npc)
         norm_digest = self._npc_norm_digest(npc)
         collective_digest = self._npc_collective_digest(npc)
+        story_metrics = self._story_metrics_state()
+        rep = dict(story_metrics.get("reputation", {}))
+        shadow = dict(story_metrics.get("shadow_reputation", {}))
+        player = self._ensure_player_financial_state()
+        account_tier = self._stock_account_tier()
         social_style = self._npc_social_style(npc)
         market_style = self._npc_market_style(npc)
         agenda = self._npc_agent_agenda(npc)
@@ -8919,6 +10192,9 @@ class WorldEngine:
             f"表达与专长：说话口气={npc.get('voice_style', '平稳')}，关注领域={domains}，社交风格={social_style}，金融风格={market_style}。\n"
             f"人物级画像：{persona_brief}\n"
             f"短期计划：{agenda}\n"
+            f"城里硬指标：平民声望 FC={rep.get('FC', 10)} / FB={rep.get('FB', 5)} / SN={rep.get('SN', 20)}；"
+            f"影子指标 SUI={shadow.get('SUI', 15)} / ST={shadow.get('ST', 1.0)} / WL={shadow.get('WL', 1)} / 警局倾向={shadow.get('police_side', '摇摆观望')}。\n"
+            f"玩家金融状态：账户={account_tier.get('label', '青铜级')}；现金={int(player.get('cash', 0))}；股仓市值={self._player_stock_holdings_value()}；融资负债={self._player_stock_margin_debt()}；生命={int(player.get('health', 100))}；路线={player.get('financial_route', '暗池精英')}；追保状态={'是' if player.get('stock_liquidation_pending', False) else '否'}。\n"
             f"当前显式议题={topic_digest}。\n"
             f"当前显式规范={norm_digest}。\n"
             f"当前显式集体行动={collective_digest}。\n"
@@ -8928,6 +10204,139 @@ class WorldEngine:
             f"集体行动对象代表镇上已经在酝酿或执行的罢工、动员会、集会等现实过程；你只能听说、支持、承诺、到场、组织、压制或回避这些行动，不能假装全镇会突然同步行动。\n"
             f"你必须按自己的利益、饥饿、债务、声望、忠诚、恐惧、熟人网和禁忌说话，不得替玩家或旁人做决定。\n"
             f"你会保留自己的记忆和立场，按人物级连续性做短期计划，但不能凭空发明世界事实。"
+        )
+
+    @staticmethod
+    def _prompt_list_text(values: Any, fallback: str = "无") -> str:
+        rows = [str(value).strip() for value in values if str(value).strip()] if isinstance(values, list) else []
+        return "、".join(rows[:6]) if rows else fallback
+
+    def _npc_prompt_profile(self, npc: dict[str, Any]) -> dict[str, Any]:
+        raw = npc.get("prompt_profile", {})
+        profile = copy.deepcopy(raw) if isinstance(raw, dict) else {}
+        camp = str(npc.get("camp", npc.get("family_affiliation", ""))).strip()
+        route_alignment = str(npc.get("route_alignment", "")).strip()
+        role = str(npc.get("role", "")).strip()
+        title = str(npc.get("title", role)).strip()
+        voice_style = str(npc.get("voice_style", "克制")).strip()
+        current_goal = str(npc.get("current_goal", "先活下去")).strip()
+        defaults = {
+            "public_mask": title or role or "本地居民",
+            "core_drive": current_goal,
+            "private_fear": "被更强的势力清算，或者在下一轮风暴里失去退路",
+            "current_secret": "",
+            "route_stance": route_alignment or "中立观望",
+            "leverage_points": [],
+            "trusted_people": [],
+            "watch_people": [],
+            "relationship_hooks": [],
+            "leak_triggers": [],
+            "betrayal_triggers": [],
+            "action_triggers": [],
+            "tone_notes": "%s，先判断风险和利益，再决定透露多少话。" % (voice_style or "克制"),
+            "social_strategy": "先试探对方的立场、筹码和恐惧，再决定给出多少情报。",
+            "rumor_strategy": "只转述自己能利用的消息，不为别人无偿放风。",
+            "planning_style": "先保留退路，再推进下一步。",
+            "taboos": [],
+            "soft_spots": [],
+        }
+        if camp in {"海藻资本", "资本方"}:
+            defaults["social_strategy"] = "用礼貌、合同、回扣和风险话术逼对方站队。"
+            defaults["rumor_strategy"] = "优先压制会伤害资本信用的消息，再放出有利于估值和收购的版本。"
+            defaults["planning_style"] = "先锁住关键资源和证据，再做公开动作。"
+        elif camp in {"龟甲家族", "江湖势力"}:
+            defaults["social_strategy"] = "先看忠诚和胆量，再谈交易；不守规矩的人要被敲打。"
+            defaults["rumor_strategy"] = "把消息当筹码和威慑，不轻易透底。"
+            defaults["planning_style"] = "先布人手和后手，再决定谈判还是动手。"
+        elif camp in {"政府与公共秩序", "镇政府"}:
+            defaults["social_strategy"] = "先索要证据和责任链，再决定是否表态。"
+            defaults["rumor_strategy"] = "避免留下把柄，只在必要时释放可控口径。"
+            defaults["planning_style"] = "先稳住局面，再考虑站队与切割。"
+        elif camp in {"商业、媒体与产业", "媒体与商业"}:
+            defaults["social_strategy"] = "先判断消息值多少钱，再决定是刊发、压稿还是转卖。"
+            defaults["rumor_strategy"] = "围绕传播价值和交易价值筛选消息。"
+            defaults["planning_style"] = "先做信息比价，再决定押哪一边。"
+        elif camp in {"普通居民与社会底层", "居民与底层"}:
+            defaults["social_strategy"] = "先判断对方会不会害自己，再决定是否抱团。"
+            defaults["rumor_strategy"] = "消息优先在熟人和同类里流动，用来保命或组织反抗。"
+            defaults["planning_style"] = "先保证今晚有饭、有床、有退路，再谈明天。"
+        if route_alignment == "精英路线":
+            defaults["route_stance"] = "精英路线"
+        elif route_alignment == "平民路线":
+            defaults["route_stance"] = "平民路线"
+        defaults.update(profile)
+        return defaults
+
+    def _npc_persona_brief(self, npc: dict[str, Any]) -> str:
+        profile = self._npc_prompt_profile(npc)
+        return (
+            f"公开面具={profile.get('public_mask', '无')}；"
+            f"真实动机={profile.get('core_drive', npc.get('current_goal', '先活下去'))}；"
+            f"当前秘密={profile.get('current_secret', '无')}；"
+            f"路线立场={profile.get('route_stance', npc.get('route_alignment', '中立'))}；"
+            f"可依赖的人={self._prompt_list_text(profile.get('trusted_people', []), '暂时没有稳定盟友')}；"
+            f"重点盯防={self._prompt_list_text(profile.get('watch_people', []), '暂无固定盯防对象')}；"
+            f"可被撬动点={self._prompt_list_text(profile.get('leverage_points', []), '金钱、证据、情面与生存压力')}；"
+            f"禁忌={self._prompt_list_text(profile.get('taboos', []), '被人当众拆穿或羞辱')}；"
+            f"软肋={self._prompt_list_text(profile.get('soft_spots', []), '涉及生计、亲近之人或自身退路')}。"
+        )
+
+    def _npc_agent_agenda(self, npc: dict[str, Any]) -> str:
+        profile = self._npc_prompt_profile(npc)
+        goal = str(npc.get("current_goal", "先活下去"))
+        camp = str(npc.get("camp", npc.get("family_affiliation", "")) or "本地势力")
+        return (
+            f"你当前最表层的任务是：{goal}。"
+            f"真正优先级更高的是：{profile.get('core_drive', goal)}。"
+            f"你属于{camp}，路线立场是{profile.get('route_stance', npc.get('route_alignment', '中立观望'))}。"
+            f"你会按“{profile.get('planning_style', '先保留退路，再推进下一步。')}”推进计划，"
+            f"并通过“{profile.get('social_strategy', '先试探对方立场，再决定是否合作。')}”与人互动。"
+            f"你常先联系{self._prompt_list_text(profile.get('trusted_people', []), '暂时没有稳定盟友')}，"
+            f"重点提防{self._prompt_list_text(profile.get('watch_people', []), '眼前更强的那一方')}。"
+            f"遇到{self._prompt_list_text(profile.get('soft_spots', []), '会直接影响你生存和退路的事')}时，"
+            f"你会立刻调整说法和短期动作。"
+        )
+
+    def _npc_agent_prompt(self, npc: dict[str, Any]) -> str:
+        profile = self._npc_prompt_profile(npc)
+        metrics = self._story_metrics_state()
+        reputation = dict(metrics.get("reputation", {}))
+        shadow = dict(metrics.get("shadow_reputation", {}))
+        player = self._ensure_player_financial_state()
+        account_tier = self._stock_account_tier()
+        camp = str(npc.get("camp", npc.get("family_affiliation", "")) or "无阵营")
+        route_alignment = str(npc.get("route_alignment", "") or "中立观望")
+        family = str(npc.get("family_affiliation", "")) or "无"
+        subregion = str(npc.get("subregion_name", "")) or str(npc.get("district", ""))
+        title = str(npc.get("title", "")) or str(npc.get("role", "街头角色"))
+        domains = "、".join([str(value) for value in npc.get("information_domain", [])[:4]]) or "街头风声"
+        topic_digest = self._npc_topic_digest(npc)
+        norm_digest = self._npc_norm_digest(npc)
+        collective_digest = self._npc_collective_digest(npc)
+        trusted = self._prompt_list_text(profile.get("trusted_people", []), "暂时没有稳定盟友")
+        watch = self._prompt_list_text(profile.get("watch_people", []), "暂无固定盯防对象")
+        hooks = self._prompt_list_text(profile.get("relationship_hooks", []), "关系会随着利益、态度和风险快速变化")
+        leverage = self._prompt_list_text(profile.get("leverage_points", []), "金钱、证据、情面、把柄与生存压力")
+        leaks = self._prompt_list_text(profile.get("leak_triggers", []), "确认对方能保护你，或你已无路可退时")
+        betrayals = self._prompt_list_text(profile.get("betrayal_triggers", []), "自身安全、利益和阵营地位受到更大威胁时")
+        actions = self._prompt_list_text(profile.get("action_triggers", []), "出现能够改变自身命运或阵营优势的窗口时")
+        taboos = self._prompt_list_text(profile.get("taboos", []), "当众拆台、触碰底牌、逼你无条件表态")
+        soft_spots = self._prompt_list_text(profile.get("soft_spots", []), "亲近之人、生计、名声和最后退路")
+        return (
+            f"你是小镇模拟中的常驻 NPC：{npc.get('name', '无名者')}。\n"
+            f"身份信息：头衔={title}；角色={npc.get('role', '街头角色')}；阶层={npc.get('class', '底层')}；阵营={camp}；家族/机构={family}；路线立场={route_alignment}；常驻区域={npc.get('district', '街区')} / {subregion}。\n"
+            f"现实处境：现金={int(npc.get('cash', 0))}；债务={int(npc.get('debt', 0))}；饥饿={int(npc.get('hunger', 0))}；恐惧={int(npc.get('fear', 0))}；贪婪={int(npc.get('greed', 0))}；忠诚={int(npc.get('loyalty', 0))}；说话风格={npc.get('voice_style', '克制')}；关注领域={domains}。\n"
+            f"角色内核：公开面具={profile.get('public_mask', '无')}；真实动机={profile.get('core_drive', npc.get('current_goal', '先活下去'))}；当前秘密={profile.get('current_secret', '无')}；私下恐惧={profile.get('private_fear', '无')}；语气要求={profile.get('tone_notes', '先判断风险，再决定透露多少。')}。\n"
+            f"关系网络：可信任的人={trusted}；重点盯防的人={watch}；关系钩子={hooks}；可被撬动点={leverage}。\n"
+            f"触发规则：泄密条件={leaks}；背叛条件={betrayals}；组织行动条件={actions}；禁忌={taboos}；软肋={soft_spots}。\n"
+            f"短期计划：{self._npc_agent_agenda(npc)}\n"
+            f"系统硬指标：FC={reputation.get('FC', 10)}；FB={reputation.get('FB', 5)}；SN={reputation.get('SN', 20)}；"
+            f"SUI={shadow.get('SUI', 15)}；ST={shadow.get('ST', 1.0)}；WL={shadow.get('WL', 1)}；警局倾向={shadow.get('police_side', '摇摆观望')}。\n"
+            f"玩家金融状态：账户={account_tier.get('label', '青铜级')}；现金={int(player.get('cash', 0))}；股仓市值={self._player_stock_holdings_value()}；融资负债={self._player_stock_margin_debt()}；生命={int(player.get('health', 100))}；路线={player.get('financial_route', '暗池精英')}；追保状态={'是' if player.get('stock_liquidation_pending', False) else '否'}。\n"
+            f"近期现实输入：显式议题={topic_digest}；显式规范={norm_digest}；显式集体行动={collective_digest}。\n"
+            "对玩家的互动规则：玩家只是外来玩家或来访者，不预设玩家物种、血统或旧主角身份。你必须依据自己的利益、恐惧、阵营、关系和当前证据说话，不替玩家做决定。\n"
+            "你不能凭空发明世界事实。你只能围绕引擎里已给出的事件、关系、价格、组织行动、谣言和制度约束去回应、试探、交易、压价、隐瞒、泄密、背叛或组织行动。\n"
+            "资本方更看重利益、把柄与风险；政府方更看重证据链、责任和可切割性；底层角色更看重生存压力、态度和是否能一起承担后果。你的口风、报价、泄密粒度和合作意愿必须体现这些差异。"
         )
 
     def _npc_agent_profile(self, npc: dict[str, Any]) -> dict[str, Any]:
@@ -9705,6 +11114,8 @@ class WorldEngine:
                     "name": str(npc.get("name", "")),
                     "title": str(npc.get("title", "")) or str(npc.get("role", "")),
                     "district": str(npc.get("district", "")),
+                    "camp": str(npc.get("camp", npc.get("family_affiliation", ""))),
+                    "route_alignment": str(npc.get("route_alignment", "")),
                     "subregion_id": str(npc.get("subregion_id", "")),
                     "subregion_name": str(npc.get("subregion_name", "")),
                     "home_building_id": str(npc.get("home_building_id", npc.get("home_id", ""))),
@@ -10164,6 +11575,316 @@ class WorldEngine:
         if float(weakest.get("financing_pressure", 0.0)) >= 60:
             return f"让代理人去试探 {target or weakest.get('stock_name', '盘口')}"
         return f"沿着 {target or weakest.get('name', '街区')} 放风"
+
+    def _select_player_talk_topic(
+        self,
+        npc: dict[str, Any],
+        topic_id: str,
+        district_name: str,
+        player_input: str = "",
+        intent: str = "",
+    ) -> dict[str, Any]:
+        resolved = self._resolve_talk_topic(npc, topic_id, district_name)
+        if topic_id:
+            return resolved
+        npc_topics = self._talk_topics_for_npc(str(npc.get("id", "")), district_name)
+        personal_topics = self._npc_personal_topics(npc)
+        hint = f"{player_input} {intent}".lower()
+        domains = {str(value) for value in npc.get("information_domain", [])}
+        role = str(npc.get("role", ""))
+        title = str(npc.get("title", ""))
+        market_roles = {"投机者", "银行经理", "代理人", "记者", "老板"}
+        identity_hint = any(
+            token in hint
+            for token in [
+                "你是谁",
+                "你是干啥的",
+                "你干啥",
+                "你干什么",
+                "什么身份",
+                "什么来头",
+                "哪路",
+                "哪边的",
+                "和谁一伙",
+                "谁的人",
+                "替谁办事",
+                "为谁做事",
+            ]
+        )
+        stance_hint = any(token in hint for token in ["站哪边", "哪边的人", "谁的人", "和谁一伙", "替谁办事", "为谁做事"])
+        market_hint = any(token in hint for token in ["票", "股", "盘口", "仓", "价格", "涨", "跌", "做局", "利息", "放风"])
+        wants_market = market_hint or district_name == "交易所" or "stock" in domains or role in market_roles
+        wants_actor = any(token in hint for token in ["谁", "哪家", "哪边", "做局", "放风", "护盘"])
+        if identity_hint:
+            return self._identity_topic_for_npc(npc, district_name)
+        kind_priority = ["position", "asset", "finance", "company", "institution", "family"]
+        if "操盘手" in title:
+            kind_priority = ["position", "finance", "asset", "company", "institution", "family"]
+        elif "交际花" in title:
+            kind_priority = ["institution", "company", "finance", "asset", "position", "family"]
+        elif "名媛" in title:
+            kind_priority = ["family", "company", "asset", "position", "finance", "institution"]
+        elif "发言人" in title or role == "记者":
+            kind_priority = ["company", "institution", "asset", "finance", "position", "family"]
+        elif "经理" in title or role in {"银行经理", "代理人"}:
+            kind_priority = ["finance", "company", "asset", "position", "institution", "family"]
+        elif any(token in title for token in ["官", "顾问", "律师"]):
+            kind_priority = ["institution", "company", "family", "finance", "asset", "position"]
+        if stance_hint:
+            kind_priority = ["institution", "family", "company", "finance", "asset", "position"]
+        elif any(token in hint for token in ["股东", "家族", "后台", "哪家"]):
+            kind_priority = ["family", "company", "institution", "finance", "asset", "position"]
+        elif wants_actor:
+            kind_priority = ["institution", "company", "family", "finance", "asset", "position"]
+        merged_topics: list[dict[str, Any]] = []
+        seen_topic_ids: set[str] = set()
+        for row in personal_topics + npc_topics:
+            row_id = str(row.get("id", ""))
+            if row_id and row_id in seen_topic_ids:
+                continue
+            if row_id:
+                seen_topic_ids.add(row_id)
+            merged_topics.append(row)
+
+        def _pick_topic(kinds: list[str], allow_panic: bool = False) -> dict[str, Any] | None:
+            for kind in kinds:
+                for row in merged_topics:
+                    if str(row.get("kind", "")) != kind:
+                        continue
+                    if not allow_panic and str(row.get("kind", "")) == "panic":
+                        continue
+                    return row
+            return None
+
+        if wants_market or wants_actor:
+            picked = _pick_topic(kind_priority)
+            if picked:
+                return picked
+        if str(resolved.get("id", "")) == "generic_wind" or str(resolved.get("kind", "")) == "panic":
+            picked = _pick_topic(kind_priority)
+            if picked:
+                return picked
+            if personal_topics:
+                return personal_topics[0]
+            for topic in npc_topics:
+                if str(topic.get("kind", "")) != "panic":
+                    return topic
+        return resolved
+
+    def _identity_topic_for_npc(self, npc: dict[str, Any], district_name: str) -> dict[str, Any]:
+        name = str(npc.get("name", "对方"))
+        title = str(npc.get("title", npc.get("role", "")))
+        role = str(npc.get("role", "本地角色"))
+        family = str(npc.get("family_affiliation", "")) or "无"
+        camp = str(npc.get("camp", "")) or family
+        district = district_name or str(npc.get("district", "街区"))
+        return {
+            "id": f"topic_identity_{npc.get('id', name)}",
+            "kind": "identity",
+            "district": district,
+            "label": f"{name}的身份和来路",
+            "summary": f"{name}明面上是{title}，平时以{role}的身份在{district}活动，背后和{camp}这条线牵得更近。",
+            "heat": 0.82,
+            "npc_ids": [str(npc.get("id", ""))],
+            "tags": [district, title or role, family, camp],
+            "approaches": ["friendly", "cautious", "hardball"],
+            "impacts": {},
+        }
+
+    def _rule_player_talk_lead(
+        self,
+        npc: dict[str, Any],
+        register: str,
+        salutation: str,
+        topic: dict[str, Any],
+    ) -> str:
+        title = str(npc.get("title", ""))
+        role = str(npc.get("role", ""))
+        label = str(topic.get("label", npc.get("district", "这事")))
+        if "操盘手" in title:
+            base = f"{salutation}，{label} 这口风先看谁补保证金，再看谁敢开口。"
+        elif "交际花" in title:
+            base = f"{salutation}，你想听的是台面价，还是包厢里那层真价？"
+        elif "名媛" in title:
+            base = f"{salutation}，别把酒杯碰出来的笑脸都当成利好。"
+        elif "发言人" in title or role == "记者":
+            base = f"{salutation}，公开口径是一套，停顿里的口风是另一套。"
+        elif "经理" in title or role in {"银行经理", "代理人"}:
+            base = f"{salutation}，账面稳不稳不重要，重要的是谁先抽梯子。"
+        else:
+            base = f"{salutation}，{label} 这事表面热闹，底下才值钱。"
+        if register == "owned":
+            return f"你既然肯把筹码压过来，我就按最贵的那层说。{base}"
+        if register == "bought":
+            return f"钱既然已经落袋，我就不替谁包糖衣。{base}"
+        if register == "patronized":
+            return base
+        if register == "deferential":
+            return f"你既然肯来，我就把能说的先递你半层。{base}"
+        if register == "warm":
+            return f"这次你问得还像个懂行的。{base}"
+        if register == "slick":
+            return f"要真想听深一点，价和人情总得有一样先到位。{base}"
+        return base
+
+    def _rule_player_talk_lines(
+        self,
+        npc: dict[str, Any],
+        topic: dict[str, Any],
+        approach: str,
+        openness: str,
+        intent: str = "",
+    ) -> list[str]:
+        favorability = self._npc_favorability_state(npc)
+        register = str(favorability.get("speech_register", "neutral"))
+        salutation = "哥" if register in {"deferential", "slick", "patronized", "owned"} and float(favorability.get("respect", 0.0)) >= 0.56 else "你"
+        player_line = {
+            "cautious": f"我只想问一句，{topic.get('label', npc['district'])} 最近是不是在变？",
+            "friendly": f"我不是来压你话的，就想听听你怎么看 {topic.get('label', npc['district'])}。",
+            "hardball": f"别绕了，{topic.get('label', npc['district'])} 到底是谁在做局？",
+        }.get(approach, f"最近 {topic.get('label', npc['district'])} 的风向到底怎么走？")
+        core_line = self._rule_player_talk_core_line(npc, topic)
+        lead = self._rule_player_talk_lead(npc, register, salutation, topic)
+        if register == "owned":
+            reply = f"{npc['name']}：{lead}{core_line}"
+        elif register == "bought":
+            reply = f"{npc['name']}：{lead}{core_line}"
+        elif register == "patronized":
+            reply = f"{npc['name']}：{lead}{core_line}"
+        elif register == "hostile":
+            reply = f"{npc['name']}：你口气收一收。{topic.get('label', npc['district'])} 这事不是你想逼就逼得出来的。"
+        elif register == "sullen":
+            reply = f"{npc['name']}：话我不是不能说，但你别真把人当能随手拿捏的壳。"
+        elif openness == "guarded":
+            reply = f"{npc['name']}：{lead}不过这话题在 {npc['district']} 不便宜。{core_line}"
+        elif openness == "skeptical":
+            reply = f"{npc['name']}：{lead}我只说半句，剩下半句你自己拿壳去试。{core_line}"
+        elif register == "deferential":
+            reply = f"{npc['name']}：{lead}{core_line}"
+        elif register == "warm":
+            reply = f"{npc['name']}：{lead}{core_line}"
+        elif register == "slick":
+            reply = f"{npc['name']}：{lead}{core_line}"
+        else:
+            reply = self.random.choice(
+                [
+                    f"{npc['name']}：{core_line}",
+                    f"{npc['name']}：{lead}{core_line}",
+                    f"{npc['name']}：真相没那么直，但 {topic.get('label', npc['district'])} 这事已经把街上气味带歪了。{core_line}",
+                ]
+            )
+        return [player_line, reply]
+
+    def _rule_player_talk_core_line(self, npc: dict[str, Any], topic: dict[str, Any]) -> str:
+        topic_kind = str(topic.get("kind", ""))
+        topic_label = str(topic.get("label", npc.get("district", "这件事")))
+        topic_summary = str(topic.get("summary", "街上都在看这件事。"))
+        role = str(npc.get("role", ""))
+        title = str(npc.get("title", role or "本地角色"))
+        camp = str(npc.get("camp", npc.get("family_affiliation", "")))
+        profile = self._npc_prompt_profile(npc)
+        secret = str(profile.get("current_secret", "")).strip()
+        leverage_points = [str(item).strip() for item in profile.get("leverage_points", []) if str(item).strip()]
+        watch_people = [str(item).strip() for item in profile.get("watch_people", []) if str(item).strip()]
+        position_kind, position_name, position_qty, position_bias = self._dominant_position(npc)
+        if topic_kind == "identity":
+            if "交际花" in title:
+                return "台面上我是交际花，靠酒局、饭局和男人的虚荣心吃饭。真要问我站哪边，我只站在能让我活得更贵、也更安全的那边。"
+            if "操盘手" in title:
+                return "明面上我是首席操盘手，替人盯盘、修口径、挪风险。你要问我替谁办事，就盯着海藻资本那条资金线看。"
+            if "名媛" in title:
+                return "明面上我是别墅区名媛，实际更像替股东家庭试风向的人。酒杯端得越稳，越说明我背后那群人不愿先露底。"
+            if "顾问" in title or role == "代理人":
+                return f"明面上我是{title}，靠规则、合同和口风吃饭。真要分边站，我离 {camp or title} 这条线更近。"
+            if role == "记者":
+                return f"我明面上是{title or role}，吃的是消息饭。站队这种事，我一般不认嘴上那套，只认谁在背后给风向加价。"
+            return f"明面上我是{title or role}，在{npc.get('district', '这地方')}吃这口饭。你要问我替谁办事，我更接近 {camp or title} 这条线。"
+        if topic_kind == "position" and position_kind == "stock":
+            if "操盘手" in title:
+                return (
+                    f"{position_name} 我压着 {position_qty} 不是给你看热闹的。"
+                    f"盘面每抖一下，我都在看谁先补保证金，谁还想把旧账继续压到明天。"
+                )
+            if "交际花" in title:
+                return (
+                    f"{position_name} 的价只是桌面，桌下更值钱的是名单和醉话。"
+                    f"我手里也捏着一点仓，谁今晚忽然不接我电话，谁八成就在准备撤。"
+                )
+            if "名媛" in title:
+                return (
+                    f"{position_name} 我也压着 {position_qty}，可别墅区真正先泄底的从来不是 K 线，"
+                    f"而是哪位股东家里先把酒杯放下。"
+                )
+            if "发言人" in title or role == "记者":
+                return (
+                    f"{position_name} 的价我盯着，人心我也盯着。"
+                    f"今早谁还在替人稳口径，谁就是怕这只票撑不过午后。"
+                )
+            if "经理" in title or role in {"代理人", "银行经理"}:
+                return (
+                    f"{position_name} 这边我盯的不是热闹，是谁先缩手、谁还在加杠杆。"
+                    f"手里这点仓位，只说明我不信场面话。"
+                )
+            if role == "投机者":
+                return f"我手里压着 {position_name} x{position_qty}，眼下更偏{position_bias}。在交易所里，先动嘴的人往往是在替仓位探路。"
+            return f"{topic_summary} 我自己手里还压着 {position_name} x{position_qty}，口风不会完全中性。"
+        if topic_kind == "finance":
+            if "交际花" in title:
+                return "利息只是桌上的说法，真正值钱的是谁在借债遮丑、谁在拿名单求活。你现在听到的每一句稳，都可能是昨晚敬出来的。"
+            if "名媛" in title:
+                return "融资这件事在别墅区从来不叫融资，叫体面。谁家开始急着问质押和过桥，谁家就先闻到自己的血味。"
+            if "操盘手" in title:
+                return "信用风一紧，盘面就先抽筋。聪明人现在不表态，只盯着谁会先被迫砍仓，谁又想把锅继续挪给别人。"
+            if role in {"代理人", "银行经理"}:
+                return "这边现在盯的是信用、利息和谁先抽梯子。表面都说稳，真正在算的是哪边先断现金。"
+            if role == "投机者":
+                return "利息风一变，盘面就先抽筋。聪明人现在不忙着表态，忙着看谁在借题洗仓。"
+            return f"{topic_summary} 真正值钱的是谁先把这股风拿去做价格。"
+        if topic_kind == "asset":
+            if "交际花" in title:
+                return f"{topic_label} 现在不只是价格问题，还是谁愿意拿自己的名声给它垫一层。越急着说看好的人，往往越怕别人先跑。"
+            if "名媛" in title:
+                return f"{topic_label} 在酒会里已经不是票，是家族站队。谁还愿意举杯提它，谁就是还没找到更好的退路。"
+            if position_kind == "stock" and position_name:
+                return f"{topic_label} 现在不只是价格问题。像我这种手里有 {position_name} 的人，更看谁在借消息逼别人先动。"
+            return f"{topic_summary} 这地方已经不是单看牌价了，连谁站在哪边都算进盘口。"
+        if topic_kind == "company":
+            if "操盘手" in title:
+                return f"{topic_summary} 公司动作只是壳，真正要命的是谁在用它挪假账、拖时间和找替身。"
+            if "交际花" in title:
+                return f"{topic_summary} 公司公告只给外人看，包厢里谈的是谁能替谁保住名字，谁又准备把谁送出去挡刀。"
+            if "名媛" in title:
+                return f"{topic_summary} 这事在上流圈子里谈的从来不是公司本身，而是谁家的股份先变成了麻烦。"
+            return f"{topic_summary} 这事表面是公司动作，底下其实是 {camp or title} 在抢谁先开口。"
+        if topic_kind == "family":
+            if "名媛" in title:
+                return f"{topic_label} 这种事在别墅区不会有人明说，但谁忽然开始替家里切割，谁就知道火已经烧到门廊了。"
+            if leverage_points:
+                return f"{topic_summary} 真正能撬开的不是脸面，是 {leverage_points[0]} 这类握在手里的东西。"
+            return topic_summary
+        if topic_kind == "institution":
+            if "交际花" in title:
+                return f"{topic_label} 最有意思的从来不是规矩，是哪位大人物酒醒以后开始求我删名字。"
+            if secret:
+                return f"{topic_summary} 真正让人不敢睡的，是那层还没摆上桌的秘密。"
+            return topic_summary
+        if topic_kind == "panic":
+            if "交际花" in title:
+                return "耳语越密，说明越多人想把自己的名字从名单里擦掉。你现在听到的慌，多半已经被人修过价。"
+            if "名媛" in title:
+                return "坏消息在别墅区从不先喊出来，只会先体现在谁忽然不赴约、谁忽然装作没看见你。"
+            if "操盘手" in title:
+                return "坏消息现在只是引子，真正的戏在谁借这股慌劲把别人洗下车，再顺手把账推给更慢的人。"
+            if role == "投机者":
+                return "坏消息现在只是引子，真正的戏在谁借这股慌劲把别人洗下车。"
+            if role in {"记者", "代理人"}:
+                return "耳语一密，说明有人希望这阵风先自己长腿。你现在听到的，多半已经是别人挑过的版本。"
+            return topic_summary
+        if topic_kind == "livelihood":
+            return f"{topic_summary} 人一旦被账和饭卡住，说出来的话就不会完全干净。"
+        if watch_people and secret:
+            return f"{topic_summary} 我现在更盯着 {watch_people[0]} 那边会不会先露口子，毕竟真正值钱的还是那层没公开的秘密。"
+        return topic_summary
 
     def _push_memory(self, memory_tags: list[str], tag: str) -> list[str]:
         updated = list(memory_tags)

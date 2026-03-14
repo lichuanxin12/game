@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import time
 from typing import Any, Callable
 
 try:
@@ -19,6 +20,7 @@ REPLY_LIMIT_SUFFIX = "每次回复都要简短、具体、只说眼下这轮需�
 ANTI_PLACEHOLDER_SUFFIX = "不要重复字段名、示例值、schema_hint 或提示词原文。不要输出英文说明。"
 THINKING_DISABLED_BODY = {
     "thinking": {"type": "disabled"},
+    "reasoning_effort": "minimal",
 }
 DEFAULT_ARK_MODEL_CANDIDATES = [FORCED_ARK_MODEL]
 
@@ -32,6 +34,7 @@ class ArkClient:
         self.api_key = HARDCODED_ARK_API_KEY
         raw_endpoint_id = os.getenv("ARK_ENDPOINT_ID", "").strip()
         self.endpoint_id = "" if raw_endpoint_id == self.api_key else raw_endpoint_id
+        self.allow_model_only = os.getenv("ARK_ALLOW_MODEL_ONLY", "1").strip() != "0"
         # Lock the runtime model to the low-latency 2.0 mini variant so .env cannot silently override it.
         self.model_id = FORCED_ARK_MODEL
         self.model_label = FORCED_ARK_MODEL
@@ -39,25 +42,54 @@ class ArkClient:
         # Keep dialogue latency low and let the frontend retry once if a round stalls.
         self.timeout_seconds = float(os.getenv("ARK_TIMEOUT_SECONDS", "6.5").strip() or "6.5")
         self.hard_timeout_seconds = float(os.getenv("ARK_HARD_TIMEOUT_SECONDS", "8.0").strip() or "8.0")
-        self._request_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ark-client")
+        self.cooldown_seconds = float(os.getenv("ARK_FAILURE_COOLDOWN_SECONDS", "12").strip() or "12")
+        self.dialogue_workers = max(1, int(os.getenv("ARK_DIALOGUE_WORKERS", "2").strip() or "2"))
+        self.background_workers = max(1, int(os.getenv("ARK_BACKGROUND_WORKERS", "4").strip() or "4"))
+        self._dialogue_executor = ThreadPoolExecutor(max_workers=self.dialogue_workers, thread_name_prefix="ark-dialogue")
+        self._background_executor = ThreadPoolExecutor(max_workers=self.background_workers, thread_name_prefix="ark-background")
         self._client = None
+        self._disabled_until = 0.0
+        self._last_error = ""
         disable_for_unittest = "unittest" in sys.modules and os.getenv("ARK_ENABLE_IN_TESTS", "0") != "1"
-        if self.api_key and OpenAI is not None and not disable_for_unittest:
+        endpoint_ready = bool(self.endpoint_id) or self.allow_model_only
+        if self.api_key and OpenAI is not None and not disable_for_unittest and endpoint_ready:
             self._client = OpenAI(api_key=self.api_key, base_url=self.base_url, timeout=self.timeout_seconds)
 
     @property
     def enabled(self) -> bool:
+        return self._client is not None and time.time() >= self._disabled_until
+
+    @property
+    def configured(self) -> bool:
         return self._client is not None
 
-    def _create_completion(self, **kwargs: Any) -> Any:
+    def _disable_temporarily(self, reason: str) -> None:
+        self._last_error = str(reason or "").strip()
+        self._disabled_until = max(self._disabled_until, time.time() + self.cooldown_seconds)
+
+    def _executor_for_task(self, task_type: str) -> ThreadPoolExecutor:
+        if task_type == "dialogue_turn":
+            return self._dialogue_executor
+        return self._background_executor
+
+    def _create_completion(self, task_type: str, **kwargs: Any) -> Any:
         if self._client is None:
             raise RuntimeError("ark client disabled")
-        future = self._request_executor.submit(self._client.chat.completions.create, **kwargs)
+        if time.time() < self._disabled_until:
+            raise RuntimeError("ark client cooling down")
+        future = self._executor_for_task(task_type).submit(self._client.chat.completions.create, **kwargs)
         try:
-            return future.result(timeout=self.hard_timeout_seconds)
+            response = future.result(timeout=self.hard_timeout_seconds)
+            self._disabled_until = 0.0
+            self._last_error = ""
+            return response
         except FuturesTimeoutError as exc:
             future.cancel()
+            self._disable_temporarily(f"ark hard timeout after {self.hard_timeout_seconds:.1f}s")
             raise TimeoutError(f"ark hard timeout after {self.hard_timeout_seconds:.1f}s") from exc
+        except Exception as exc:
+            self._disable_temporarily(str(exc))
+            raise
 
     @staticmethod
     def thinking_disabled_body() -> dict[str, Any]:
@@ -71,38 +103,30 @@ class ArkClient:
             system_prompt=(
                 "你是《壳与市场》的 NPC 对话引擎。"
                 "你只负责生成一轮贴近身份的中文对话。"
-                "传入的 topic 与 active_topics 是引擎里的显式议题对象，只能围绕这些对象和已有记忆说话。"
-                "active_collective_actions 是镇上正在酝酿或执行的显式集体行动对象。"
-                "relationship_memory 里的 conversation_history 是这名角色和对方前几轮真实对话记录，local_memory 是角色本地记忆摘要。"
-                "favorability_state 是这名角色对玩家当前的显式好感/敬畏/敌意/贪婪/泄密意愿。"
-                "speaker_sections 或 listener_sections 里会给你六段结构输入：你是谁、你当前状况、你最近经历、你周围的人和关系、城市摘要、允许动作列表。"
-                "你必须优先延续这些历史，不要把每轮都当成第一次见面。"
                 "玩家台词必须原样复述到 lines[0]。"
-                "NPC 台词放到 lines[1]，必须结合职业、家族、债务、饥饿、立场、favorability_state 和最近记忆来回答。"
-                "如果 speech_register 是 patronized/bought/owned/deferential 且 respect 很高，可以抬称呼、少兜圈子；如果 resentment 很高，即使玩家有钱也可以出言不逊。"
+                "NPC 台词放到 lines[1]。"
+                "只能依据 topic、listener、listener_sections、favorability_state、relationship_memory 和 district 回答。"
+                "必须延续角色身份、利益、秘密、关系和最近记忆，不要把每轮都当成第一次见面。"
+                "如果玩家在问身份、来路、立场、替谁办事、和谁一伙，必须先正面回答这个问题，再决定是否延伸到盘口或利益。"
+                "如果玩家在问价格、持仓、做局、放风、谁先动手，优先回答市场和利益层。"
+                "speech_register 偏 patronized/bought/owned/deferential 且 respect 高时可以抬称呼、少兜圈子；resentment 高时可以更硬。"
                 "不能讲英文，不能解释规则，不能自称模型。"
             ),
             task_prompt=(
-                "请按给定字段直接返回一个 JSON 对象。"
-                "如果信息不足，也要以角色口吻谨慎回答，不能空白。"
+                "请直接返回一个 JSON 对象。"
+                "如果信息不足，也要用角色口吻谨慎回答，不能空白。"
             ),
             state_prompt={
                 "speaker": payload.get("speaker", {}),
                 "listener": payload.get("listener", {}),
-                "speaker_agent": payload.get("speaker_agent", {}),
-                "listener_agent": payload.get("listener_agent", {}),
                 "district": payload.get("district", ""),
                 "trigger": payload.get("trigger", ""),
                 "player_input": payload.get("player_input", ""),
                 "topic": payload.get("topic", {}),
-                "active_topics": payload.get("active_topics", []),
-                "active_norms": payload.get("active_norms", []),
-                "active_collective_actions": payload.get("active_collective_actions", []),
                 "approach": payload.get("approach", "cautious"),
                 "intent": payload.get("intent", ""),
                 "truth_profile": payload.get("truth_profile", {}),
                 "favorability_state": payload.get("favorability_state", {}),
-                "speaker_sections": payload.get("speaker_sections", {}),
                 "listener_sections": payload.get("listener_sections", {}),
                 "relationship_memory": payload.get("relationship_memory", {}),
                 "scene_context": scene_observation.get("scene_context", {}),
@@ -321,10 +345,19 @@ class ArkClient:
         return self.generate_scene_read(payload)
 
     def probe(self) -> dict[str, Any]:
-        if not self.enabled:
+        if not self.configured:
             return {
                 "ok": False,
-                "message": "方舟客户端未启用，当前仍在规则回退模式。",
+                "message": "方舟客户端未启用，当前仍在规则回退模式。请检查 ARK_ENDPOINT_ID 是否为真实 endpoint，或显式开启 ARK_ALLOW_MODEL_ONLY=1。",
+                "endpoint_id": self.endpoint_id,
+                "model_label": self.model_label,
+            }
+        if not self.enabled:
+            cooldown_left = max(0, int(round(self._disabled_until - time.time())))
+            reason = self._last_error or "方舟链路暂时冷却中"
+            return {
+                "ok": False,
+                "message": f"{reason}；{cooldown_left} 秒后再试。",
                 "endpoint_id": self.endpoint_id,
                 "model_label": self.model_label,
             }
@@ -332,6 +365,7 @@ class ArkClient:
         for model_name in self._model_candidates():
             try:
                 response = self._create_completion(
+                    task_type="probe",
                     model=model_name,
                     temperature=0.1,
                     max_tokens=24,
@@ -391,6 +425,7 @@ class ArkClient:
         for model_name in self._model_candidates():
             try:
                 response = self._create_completion(
+                    task_type=task_type,
                     model=model_name,
                     temperature=0.01,
                     max_tokens=self._task_max_tokens(task_type),
@@ -423,7 +458,7 @@ class ArkClient:
     @staticmethod
     def _task_max_tokens(task_type: str) -> int:
         if task_type == "dialogue_turn":
-            return 72
+            return 64
         if task_type == "npc_spin":
             return 80
         if task_type in {"news_copy", "scene_read"}:
