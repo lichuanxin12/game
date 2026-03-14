@@ -17,8 +17,8 @@ const WORLD_VISUAL_SCALE := 2.0
 const PLAYER_SPEED := 260.0
 const AI_PULSE_SECONDS := 60.0
 const VISUAL_START_CLOCK_MINUTES := 8 * 60
-const VISUAL_END_CLOCK_MINUTES := 23 * 60 + 45
-const VISUAL_BACKEND_MINUTES_PER_SECOND := 5.0
+const VISUAL_END_CLOCK_MINUTES := 24 * 60 - 1
+const VISUAL_BACKEND_MINUTES_PER_SECOND := 0.4
 const MUSIC_LIBRARY_PATH := "res://yinyue"
 const CAMERA_WORLD_ZOOM := Vector2(1.08, 1.08)
 const CAMERA_LOOKAHEAD_DISTANCE := 76.0
@@ -1033,6 +1033,7 @@ func _compact_stock_board(snapshot: Dictionary) -> String:
 func _update_compact_hud(snapshot: Dictionary, district_name: String) -> void:
 	var player_data: Dictionary = snapshot.get("player", {})
 	var quick: Dictionary = snapshot.get("quick_hud", {})
+	var dual_time: Dictionary = quick.get("dual_time", {})
 	var metrics: Dictionary = snapshot.get("demo_metrics", {})
 	var visual_summary := _compose_visual_macro_summary(snapshot.get("macro_summary", {}))
 	var subregion_name := _current_subregion_for_position(player.position if not interior_mode else house_interior.get_player_position())
@@ -1044,19 +1045,31 @@ func _update_compact_hud(snapshot: Dictionary, district_name: String) -> void:
 	var ai_focus := _sanitize_visible_text(str(quick.get("ai_focus", "")), "")
 	var market_note := _sanitize_visible_text(str(quick.get("market_note", "")), "")
 	var market_flash := _sanitize_visible_text(str(quick.get("market_flash", "")), "市场还算平静")
+	var segment_label := _sanitize_visible_text(str(quick.get("segment_label", dual_time.get("segment_label", "早晨"))), "早晨")
+	var segment_window := _sanitize_visible_text(str(quick.get("segment_window", dual_time.get("segment_window", "08:00-12:00"))), "08:00-12:00")
+	var time_remaining := _sanitize_visible_text(str(quick.get("time_remaining", dual_time.get("realtime_remaining_label", "10:00"))), "10:00")
+	var time_warning := _sanitize_visible_text(str(quick.get("time_warning", dual_time.get("warning_text", ""))), "")
+	var ap_status := "可介入" if bool(quick.get("ap_available", dual_time.get("ap_available", true))) else "已结算"
+	var hunger := snappedf(float(quick.get("player_hunger", player_data.get("hunger", 100.0))), 0.1)
+	var stamina := snappedf(float(quick.get("player_stamina", player_data.get("stamina", 100.0))), 0.1)
 	var objective_line := str(quick.get("objective", "先在街上看一圈，摸清地形和价格。"))
+	objective_line += "\n时段：%s [%s]  剩余 %s  ·  %s" % [segment_label, segment_window, time_remaining, ap_status]
 	if not social_prompt.is_empty():
 		objective_line += "\n街上最值得问的是：%s" % social_prompt
 	if not institution_flash.is_empty():
 		objective_line += "\n机构动作：%s" % institution_flash
 	if not ai_focus.is_empty():
 		objective_line += "\nAI 脉冲：%s" % ai_focus
-	compact_hud_label.text = "[b]第 %s 天 %s[/b]  %s 铜币 · %s\n%s\n[color=#d4b98b]劳动:%s  情报:%s  股票:%s[/color]" % [
+	if not time_warning.is_empty():
+		objective_line += "\n预警：%s" % time_warning
+	compact_hud_label.text = "[b]第 %s 天 %s[/b]  %s 铜币 · %s\n%s\n[color=#d4b98b]饥饿:%.1f  体力:%.1f  劳动:%s  情报:%s  股票:%s[/color]" % [
 		int(snapshot.get("day", 1)) + visual_day_offset,
 		visual_summary.get("clock_label", "08:00"),
 		player_data.get("cash", 0),
 		area_label,
 		objective_line,
+		hunger,
+		stamina,
 		metrics.get("work_actions", 0),
 		metrics.get("intel_actions", 0),
 		metrics.get("stock_trades", 0)
@@ -1066,6 +1079,20 @@ func _update_compact_hud(snapshot: Dictionary, district_name: String) -> void:
 		secondary_line = _sanitize_visible_text(str(quick.get("latest_rumor", "街上暂时没新风声。")), "街上暂时没新风声。")
 	if not market_note.is_empty():
 		secondary_line += "\n%s" % market_note
+	var latest_intel_title := _sanitize_visible_text(str(quick.get("latest_intel_title", "")), "")
+	var latest_intel_status := _sanitize_visible_text(str(quick.get("latest_intel_status", "")), "")
+	var latest_intel_summary := _sanitize_visible_text(str(quick.get("latest_intel_summary", "")), "")
+	var intel_counts := "可信:%s  已验证:%s  过期:%s" % [
+		int(quick.get("intel_trusted_count", 0)),
+		int(quick.get("intel_verified_count", 0)),
+		int(quick.get("intel_expired_count", 0))
+	]
+	if not latest_intel_title.is_empty():
+		secondary_line += "\n[b]情报[/b] %s · %s" % [latest_intel_title, latest_intel_status if not latest_intel_status.is_empty() else intel_counts]
+		if not latest_intel_summary.is_empty():
+			secondary_line += "\n%s" % latest_intel_summary
+	else:
+		secondary_line += "\n[b]情报[/b] %s" % intel_counts
 	var stock_board := _compact_stock_board(snapshot)
 	if not stock_board.is_empty():
 		secondary_line += "\n%s" % stock_board
@@ -3009,10 +3036,17 @@ func _scan_music_library() -> void:
 	music_library.sort()
 
 
+func _backend_visual_rate(snapshot: Dictionary) -> float:
+	var quick: Dictionary = snapshot.get("quick_hud", {})
+	var dual_time: Dictionary = quick.get("dual_time", snapshot.get("macro_summary", {}).get("dual_time", {}))
+	return maxf(0.01, float(dual_time.get("rate_minutes_per_second", VISUAL_BACKEND_MINUTES_PER_SECOND)))
+
+
 func _advance_visual_clock(delta: float) -> void:
 	if not visual_time_synced:
 		return
-	visual_clock_total_minutes = minf(VISUAL_END_CLOCK_MINUTES, visual_clock_total_minutes + delta * VISUAL_BACKEND_MINUTES_PER_SECOND)
+	var wrap_minutes := float(24 * 60)
+	visual_clock_total_minutes = fposmod(visual_clock_total_minutes + delta * _backend_visual_rate(GameState.snapshot), wrap_minutes)
 	visual_clock_minutes = int(floor(visual_clock_total_minutes))
 	var visual_summary := _compose_visual_macro_summary(GameState.snapshot.get("macro_summary", {}))
 	var clock_label := str(visual_summary.get("clock_label", "08:00"))
@@ -3024,11 +3058,12 @@ func _advance_visual_clock(delta: float) -> void:
 
 
 func _sync_visual_clock_from_snapshot(snapshot: Dictionary) -> void:
-	var base_minutes := clampi(int(snapshot.get("clock_minutes", VISUAL_START_CLOCK_MINUTES)), 0, VISUAL_END_CLOCK_MINUTES)
+	var wrap_minutes := 24 * 60
+	var base_minutes := posmod(int(snapshot.get("clock_minutes", VISUAL_START_CLOCK_MINUTES)), wrap_minutes)
 	var backend_tick_at := float(snapshot.get("last_tick_at", 0.0))
 	var receive_time := Time.get_unix_time_from_system()
 	var elapsed := maxf(0.0, receive_time - backend_tick_at)
-	visual_clock_total_minutes = minf(VISUAL_END_CLOCK_MINUTES, float(base_minutes) + elapsed * VISUAL_BACKEND_MINUTES_PER_SECOND)
+	visual_clock_total_minutes = fposmod(float(base_minutes) + elapsed * _backend_visual_rate(snapshot), float(wrap_minutes))
 	visual_clock_minutes = int(floor(visual_clock_total_minutes))
 	visual_day_offset = 0
 	visual_time_synced = true

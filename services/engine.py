@@ -81,6 +81,99 @@ HOUSE_PATROL_POINTS: dict[str, list[tuple[float, float]]] = {
     "exchange_house": [(1348.0, 628.0), (1394.0, 628.0), (1338.0, 666.0), (1402.0, 664.0)],
 }
 
+TIME_WINDOWS: tuple[dict[str, Any], ...] = (
+    {
+        "segment_id": "AP1",
+        "segment_label": "早晨",
+        "segment_window": "08:00-12:00",
+        "start": 8 * 60,
+        "end": 12 * 60,
+        "real_seconds": 10 * 60,
+        "anchor_clock": 12 * 60,
+        "anchor_day_delta": 0,
+        "stamina_restore_pct": 10.0,
+        "hunger_restore": 0.0,
+    },
+    {
+        "segment_id": "AP2",
+        "segment_label": "中午",
+        "segment_window": "12:00-14:00",
+        "start": 12 * 60,
+        "end": 14 * 60,
+        "real_seconds": 5 * 60,
+        "anchor_clock": 14 * 60,
+        "anchor_day_delta": 0,
+        "stamina_restore_pct": 25.0,
+        "hunger_restore": 18.0,
+    },
+    {
+        "segment_id": "AP3",
+        "segment_label": "下午",
+        "segment_window": "14:00-18:00",
+        "start": 14 * 60,
+        "end": 18 * 60,
+        "real_seconds": 10 * 60,
+        "anchor_clock": 18 * 60,
+        "anchor_day_delta": 0,
+        "stamina_restore_pct": 10.0,
+        "hunger_restore": 0.0,
+    },
+    {
+        "segment_id": "AP4",
+        "segment_label": "晚上",
+        "segment_window": "18:00-次日08:00",
+        "start": 18 * 60,
+        "end": 24 * 60,
+        "real_seconds": 10 * 60,
+        "anchor_clock": 8 * 60,
+        "anchor_day_delta": 1,
+        "stamina_restore_pct": 50.0,
+        "hunger_restore": 28.0,
+    },
+    {
+        "segment_id": "AP4",
+        "segment_label": "晚上",
+        "segment_window": "00:00-08:00",
+        "start": 0,
+        "end": 8 * 60,
+        "real_seconds": 5 * 60,
+        "anchor_clock": 8 * 60,
+        "anchor_day_delta": 0,
+        "stamina_restore_pct": 50.0,
+        "hunger_restore": 28.0,
+    },
+)
+
+INTEL_HALF_LIFE_MINUTES: dict[str, int] = {
+    "Market_Intel": 360,
+    "Event_Intel": 300,
+    "Persona_Intel": 720,
+}
+
+PLAYER_AP_ACTIONS: set[str] = {
+    "work",
+    "gather_info",
+    "rest",
+    "cook_meal",
+    "search_home",
+    "review_ledger",
+    "buy_goods",
+    "sell_goods",
+    "buy_stock",
+    "sell_stock",
+    "short_stock",
+    "cover_short",
+    "gift_money",
+    "buy_intel",
+    "fake_boom_report",
+    "manufacture_dock_conflict",
+    "emergency_bond_issue",
+    "hostile_takeover",
+    "policy_shield",
+    "hire_scar_cover",
+    "collective_intervene",
+}
+
 COLLECTIVE_GATHER_POINTS: dict[str, dict[str, dict[str, Any]]] = {
     "贫民街": {
         "meeting": {"location_id": "charity_board", "title": "山坡告示牌", "subregion_id": "forest_farm", "subregion_name": "农坡地", "x": 240.0, "y": 360.0},
@@ -321,6 +414,7 @@ class WorldEngine:
             self.state = {
                 "day": 1,
                 "clock_minutes": 8 * 60,
+                "clock_exact_minutes": float(8 * 60),
                 "time_period": "morning",
                 "light_level": 0.95,
                 "weather": {"kind": "sunny", "label": "晴天", "intensity": 0.12, "slot": -1, "day": 1},
@@ -329,6 +423,8 @@ class WorldEngine:
                     "cash": 1_000_000,
                     "credit": 20,
                     "health": 100,
+                    "hunger": 100.0,
+                    "stamina": 100.0,
                     "reputation": 5,
                     "class_position": "底层",
                     "financial_route": "暗池精英",
@@ -346,6 +442,7 @@ class WorldEngine:
                     "reputation_tracks": {"FC": 10, "FB": 5, "SN": 20},
                     "shadow_reputation": {"S_WWI": 15, "S_DBH": 10, "S_NAC": 20, "SUI": 15, "ST": 1.0, "WL": 1},
                     "rumors": [],
+                    "known_intel_ids": [],
                     "family_relations": {"海藻资本": 0, "镇政府": 0, "龟甲家族": 0, "居民与底层": 0, "影子中枢": 0},
                     "collective_profile": {
                         "support_count": 0,
@@ -393,6 +490,7 @@ class WorldEngine:
                 "topic_registry": [],
                 "active_topics": [],
                 "topic_decay_tick": 8 * 60,
+                "player_intel": [],
                 "norm_registry": [],
                 "active_norms": [],
                 "norm_decay_tick": 8 * 60,
@@ -431,6 +529,7 @@ class WorldEngine:
                 "house_states": {},
                 "macro_summary": {},
                 "quick_hud": {},
+                "dual_time": {},
                 "talk_topics": [],
                 "demo_metrics": {
                     "work_actions": 0,
@@ -463,6 +562,7 @@ class WorldEngine:
             self._seed_global_news()
             self._apply_clock_state()
             self._apply_npc_schedule()
+            self._sync_dual_time_state()
             self._generate_ai_pulse(trigger="boot")
 
     def snapshot(self) -> dict[str, Any]:
@@ -471,11 +571,15 @@ class WorldEngine:
             self._refresh_derived_views()
             return copy.deepcopy(self.state)
 
+    def _cached_snapshot_copy(self) -> dict[str, Any]:
+        cached = self._snapshot_cache if self._snapshot_cache else self.state
+        return copy.deepcopy(cached)
+
     def snapshot_cached(self) -> dict[str, Any]:
         with self.lock:
             self._advance_realtime_clock()
             self._refresh_derived_views()
-            return copy.deepcopy(self._snapshot_cache)
+            return self._cached_snapshot_copy()
 
     def _snapshot_after_refresh(self, rebuild_agent_prompts: bool = True) -> dict[str, Any]:
         self._check_stock_account_state(trigger="refresh")
@@ -494,7 +598,10 @@ class WorldEngine:
                 body = str(ending.get("body", "当前存档已经进入失败结局。"))
                 return ActionResult(f"{title}：{body}", self.snapshot_cached())
             self._advance_realtime_clock()
-            self._advance_clock(16)
+            if action_type in PLAYER_AP_ACTIONS:
+                allowed, blocked_message = self._can_take_ap_action()
+                if not allowed:
+                    return ActionResult(blocked_message, self._snapshot_after_refresh(rebuild_agent_prompts=False))
             self._check_stock_account_state(trigger=action_type)
             if bool(self.state.get("ending_state", {}).get("game_over", False)):
                 ending = dict(self.state.get("ending_state", {}))
@@ -560,30 +667,12 @@ class WorldEngine:
             if bool(self.state.get("ending_state", {}).get("game_over", False)):
                 ending = dict(self.state.get("ending_state", {}))
                 return ActionResult(str(ending.get("body", "当前存档已经进入失败结局。")), self._snapshot_after_refresh(rebuild_agent_prompts=False))
-            self._run_livelihood_tick("end_day")
-            self._settle_company_operations("end_day")
-            previous_clock = int(self.state.get("clock_minutes", 8 * 60))
-            self.state["day"] += 1
-            self.state["clock_minutes"] = 6 * 60 + self.random.randint(0, 45)
-            self._apply_clock_state()
-            overnight_minutes = max(1, (24 * 60 - previous_clock) + int(self.state.get("clock_minutes", 6 * 60)))
-            self._apply_collective_followups(overnight_minutes)
-            self._decay_district_signals()
-            event = self._pick_event_for_day()
-            self.state["pending_events"] = [event]
-            self._apply_macro_shift(event)
-            self._apply_goods_shift(event)
-            self._apply_stock_shift(event)
-            self._apply_family_shift(event)
-            self._apply_district_shift(event)
-            self._apply_institution_actions("end_day")
-            self._append_news_for_event(event)
+            current_exact = self._clock_exact_minutes()
+            minutes_to_anchor = (24 * 60 - current_exact) + 8 * 60
+            self._advance_clock_by_minutes(minutes_to_anchor, trigger="end_day", apply_player_decay=False)
             self.state["last_day_end_at"] = self._now_label()
-            self.state["demo_metrics"]["days_ended"] = int(self.state["demo_metrics"].get("days_ended", 0)) + 1
-            self._generate_ai_pulse(trigger="end_day")
-            self._apply_npc_schedule()
-            self._refresh_derived_views()
-            return ActionResult("黄铜钟响过，城市进入下一天。", self.snapshot())
+            self.state.setdefault("dual_time", {})["last_transition_note"] = "你主动结束了今天，时间被压缩到次日清晨。"
+            return ActionResult("黄铜钟响过，时间推进到次日清晨。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
 
     def ai_pulse(
         self,
@@ -592,8 +681,13 @@ class WorldEngine:
         allow_live_llm: bool | None = None,
     ) -> ActionResult:
         with self.lock:
+            if trigger == "scheduled_scene":
+                self._advance_realtime_clock()
+                if scene_observation:
+                    self._record_scene_observation(scene_observation)
+                self._refresh_derived_views(rebuild_agent_prompts=False)
+                return ActionResult("", self._cached_snapshot_copy())
             self._advance_realtime_clock()
-            self._advance_clock(6)
             self._check_stock_account_state(trigger=trigger)
             if bool(self.state.get("ending_state", {}).get("game_over", False)):
                 ending = dict(self.state.get("ending_state", {}))
@@ -606,11 +700,12 @@ class WorldEngine:
             self.state["demo_metrics"]["ai_pulses"] = int(self.state["demo_metrics"].get("ai_pulses", 0)) + 1
             self._generate_ai_pulse(trigger=trigger, allow_live_llm_override=allow_live_llm)
             var_allow_social_llm = self._allow_live_pulse_llm(trigger) if allow_live_llm is None else bool(allow_live_llm)
-            self._run_agent_social_turns(scene_observation or {}, allow_llm=var_allow_social_llm)
+            if not self._is_background_scene_pulse(trigger):
+                self._run_agent_social_turns(scene_observation or {}, allow_llm=var_allow_social_llm)
             self._apply_intraday_market_move(reason="ai_pulse", decay=0.72)
             self._decay_district_signals()
             self._refresh_derived_views()
-            return ActionResult("街头耳语刷新了。", self.snapshot())
+            return ActionResult("街头耳语刷新了。", self._cached_snapshot_copy())
 
     def reset_world(self) -> ActionResult:
         self.reset()
@@ -638,6 +733,10 @@ class WorldEngine:
         live_observation: dict[str, Any] = {}
         latency_ms = 0
         with self.lock:
+            self._advance_realtime_clock()
+            allowed, blocked_message = self._can_take_ap_action()
+            if not allowed:
+                return ActionResult(blocked_message, self._snapshot_after_refresh(rebuild_agent_prompts=False))
             npc = self._find_npc(npc_id)
             if not npc:
                 return ActionResult("你身边没有这个角色。", self.snapshot())
@@ -834,7 +933,11 @@ class WorldEngine:
             self._refresh_ambient_speeches()
             self._apply_intraday_market_move(reason="player_talk", decay=0.78)
             self._refresh_derived_views()
-            return ActionResult(f"你和 {npc['name']} 搭了几句线。", self.snapshot())
+            return self._finalize_player_ap_action(
+                f"你和 {npc['name']} 搭了几句线。",
+                trigger="player_talk",
+                ap_reason="深度交谈",
+            )
 
     def conversation(
         self,
@@ -1766,7 +1869,11 @@ class WorldEngine:
         self._bump_district_signal(district, "labor_heat", 0.2)
         self._bump_district_signal(district, "liquidity", 0.08)
         self._increment_task_progress("work", district, 1)
-        return ActionResult(f"你在{district}干完一轮活，拿到 {wages} 铜币。", self.snapshot())
+        return self._finalize_player_ap_action(
+            f"你在{district}干完一轮活，拿到 {wages} 铜币。",
+            trigger="work",
+            ap_reason="打工",
+        )
 
     def _gather_info(self, district: str) -> ActionResult:
         player = self.state["player"]
@@ -1780,14 +1887,17 @@ class WorldEngine:
         self._bump_district_signal(district, "gossip", 0.3)
         self._bump_district_signal(district, "fear", 0.08 if "恐慌" in intel.get("tags", []) else 0.0)
         self._apply_intraday_market_move(reason="gather_info", decay=0.74)
-        return ActionResult(f"你从脏兮兮的墙报上抄下一条风声：{intel['line']}", self.snapshot())
+        return self._finalize_player_ap_action(
+            f"你从脏兮兮的墙报上抄下一条风声：{intel['line']}",
+            trigger="gather_info",
+            ap_reason="打听风声",
+        )
 
     def _rest_at_home(self, district: str, payload: dict[str, Any]) -> ActionResult:
         player = self.state["player"]
         player["credit"] = min(100, player["credit"] + 2)
         player["reputation"] = min(100, player["reputation"] + 1)
         player["rumors"] = player["rumors"][-5:]
-        self._advance_clock(42)
         house_title = str(payload.get("house_title", "屋子"))
         self.state["global_news"].insert(
             0,
@@ -1799,7 +1909,11 @@ class WorldEngine:
             },
         )
         self.state["global_news"] = self.state["global_news"][:8]
-        return ActionResult(f"你在 {house_title} 的木床上缓了口气。", self.snapshot())
+        return self._finalize_player_ap_action(
+            f"你在 {house_title} 的木床上缓了口气。",
+            trigger="rest",
+            ap_reason="回家休整",
+        )
 
     def _cook_meal(self, district: str, payload: dict[str, Any]) -> ActionResult:
         player = self.state["player"]
@@ -1813,38 +1927,67 @@ class WorldEngine:
             player["cash"] -= 3
             meal_note = "你掏了 3 铜币凑出一顿热饭。"
         player["credit"] = min(100, player["credit"] + 1)
-        self._advance_clock(26)
-        return ActionResult(meal_note, self.snapshot())
+        player["hunger"] = round(min(100.0, float(player.get("hunger", 100.0)) + 16.0), 2)
+        player["stamina"] = round(min(100.0, float(player.get("stamina", 100.0)) + 8.0), 2)
+        return self._finalize_player_ap_action(
+            meal_note,
+            trigger="cook_meal",
+            ap_reason="做饭吃饭",
+        )
 
     def _search_home(self, district: str, payload: dict[str, Any]) -> ActionResult:
         player = self.state["player"]
         roll = self.random.random()
-        self._advance_clock(14)
         if roll < 0.34:
             coins = self.random.randint(2, 5)
             player["cash"] += coins
-            return ActionResult(f"你在储物箱底翻出 {coins} 枚铜币。", self.snapshot())
+            return self._finalize_player_ap_action(
+                f"你在储物箱底翻出 {coins} 枚铜币。",
+                trigger="search_home",
+                ap_reason="翻找住处",
+            )
         if roll < 0.68:
             player["goods_inventory"]["罐头"] = player["goods_inventory"].get("罐头", 0) + 1
-            return ActionResult("你在旧木柜里翻出一听还没过期的罐头。", self.snapshot())
+            return self._finalize_player_ap_action(
+                "你在旧木柜里翻出一听还没过期的罐头。",
+                trigger="search_home",
+                ap_reason="翻找住处",
+            )
         hint = self.random.choice(self.demo_flow["intel_lines"])
         player["rumors"].append(hint)
         player["rumors"] = player["rumors"][-6:]
-        return ActionResult("你在夹层里找到一张旧纸条，上面写着一条风声。", self.snapshot())
+        return self._finalize_player_ap_action(
+            "你在夹层里找到一张旧纸条，上面写着一条风声。",
+            trigger="search_home",
+            ap_reason="翻找住处",
+        )
 
     def _review_ledger(self, district: str, payload: dict[str, Any]) -> ActionResult:
         player = self.state["player"]
-        self._advance_clock(18)
         player["credit"] = min(100, player["credit"] + 1)
+        verified_topic = self._verify_player_intel(str(payload.get("topic_id", "")))
         hint = self.random.choice(self.demo_flow["intel_lines"])
-        player["rumors"].append(hint)
+        if verified_topic:
+            hint = f"{verified_topic.get('label', '这条线索')} 经账本和两路口风交叉后，可信度被抬高了。"
+        player["rumors"].append(str(hint))
         player["rumors"] = player["rumors"][-6:]
+        body_tail = f"[i]{hint}[/i]"
+        if verified_topic:
+            trust_label, verification_label, expiry_label = self._intel_status_summary(verified_topic)
+            body_tail += (
+                "\n\n[color=#6b4f2a][b]核验结果[/b][/color]\n"
+                f"{verified_topic.get('label', '线索')} 现为 {trust_label} / {verification_label} / {expiry_label}"
+            )
         self.state["last_dialogue"] = {
             "title": "账桌记下的新线索",
-            "body": f"[b]你[/b]：把今天看到的价差、传闻和人情都记了下来。\n\n[i]{hint}[/i]",
+            "body": f"[b]你[/b]：把今天看到的价差、传闻和人情都记了下来。\n\n{body_tail}",
             "tone": "conversation",
         }
-        return ActionResult("你在账桌前把价格、风声和人情重新理顺了一遍。", self.snapshot())
+        return self._finalize_player_ap_action(
+            "你在账桌前把价格、风声和人情重新理顺了一遍。",
+            trigger="review_ledger",
+            ap_reason="整理账本",
+        )
 
     def _intervene_collective(self, district: str, payload: dict[str, Any]) -> ActionResult:
         action_id = str(payload.get("action_id", "")).strip()
@@ -1896,7 +2039,11 @@ class WorldEngine:
         self._record_player_collective_intervention(action, mode)
         self._refresh_collective_action_row(action)
         self._refresh_derived_views()
-        return ActionResult(message, self.snapshot())
+        return self._finalize_player_ap_action(
+            message,
+            trigger="collective_intervene",
+            ap_reason="介入集体行动",
+        )
 
     def _player_collective_profile(self) -> dict[str, Any]:
         player = self.state.setdefault("player", {})
@@ -2288,8 +2435,16 @@ class WorldEngine:
             self._update_player_class()
             self._refresh_derived_views()
             if npc:
-                return ActionResult(f"你从 {npc['name']} 手里买下 {good_name} x{quantity}，成交价 {cost} 铜币。", self.snapshot())
-            return ActionResult(f"买入 {good_name} x{quantity}。", self.snapshot())
+                return self._finalize_player_ap_action(
+                    f"你从 {npc['name']} 手里买下 {good_name} x{quantity}，成交价 {cost} 铜币。",
+                    trigger="buy_goods",
+                    ap_reason="货物交易",
+                )
+            return self._finalize_player_ap_action(
+                f"买入 {good_name} x{quantity}。",
+                trigger="buy_goods",
+                ap_reason="货物交易",
+            )
         if player["goods_inventory"].get(good_name, 0) < quantity:
             return ActionResult("库存不足。", self.snapshot())
         if npc and int(npc.get("cash", 0)) < cost:
@@ -2307,8 +2462,16 @@ class WorldEngine:
         self._update_player_class()
         self._refresh_derived_views()
         if npc:
-            return ActionResult(f"你把 {good_name} x{quantity} 卖给了 {npc['name']}，收回 {cost} 铜币。", self.snapshot())
-        return ActionResult(f"卖出 {good_name} x{quantity}。", self.snapshot())
+            return self._finalize_player_ap_action(
+                f"你把 {good_name} x{quantity} 卖给了 {npc['name']}，收回 {cost} 铜币。",
+                trigger="sell_goods",
+                ap_reason="货物交易",
+            )
+        return self._finalize_player_ap_action(
+            f"卖出 {good_name} x{quantity}。",
+            trigger="sell_goods",
+            ap_reason="货物交易",
+        )
 
     def _record_player_cash_gift(self, npc: dict[str, Any], amount: int) -> dict[str, Any]:
         memory = self._npc_player_memory(npc)
@@ -2392,10 +2555,22 @@ class WorldEngine:
         self._bump_district_signal(str(npc.get("district", district)), "liquidity", min(0.6, amount / 40_000.0))
         self._refresh_derived_views()
         if follows_player:
-            return ActionResult(f"你塞给 {npc['name']} {amount} 铜币。对方已经把你当成新的靠山。", self.snapshot())
+            return self._finalize_player_ap_action(
+                f"你塞给 {npc['name']} {amount} 铜币。对方已经把你当成新的靠山。",
+                trigger="gift_money",
+                ap_reason="送钱打点",
+            )
         if bought_over:
-            return ActionResult(f"你塞给 {npc['name']} {amount} 铜币。对方的口风已经明显往你这边偏了。", self.snapshot())
-        return ActionResult(f"你给了 {npc['name']} {amount} 铜币。对方记下了这笔钱。", self.snapshot())
+            return self._finalize_player_ap_action(
+                f"你塞给 {npc['name']} {amount} 铜币。对方的口风已经明显往你这边偏了。",
+                trigger="gift_money",
+                ap_reason="送钱打点",
+            )
+        return self._finalize_player_ap_action(
+            f"你给了 {npc['name']} {amount} 铜币。对方记下了这笔钱。",
+            trigger="gift_money",
+            ap_reason="送钱打点",
+        )
 
     def _intel_topic_for_npc(self, npc: dict[str, Any], district: str, topic_id: str = "") -> dict[str, Any]:
         topic = self._resolve_talk_topic(npc, topic_id, district or str(npc.get("district", "")))
@@ -2463,7 +2638,11 @@ class WorldEngine:
         self.state["demo_metrics"]["intel_actions"] = int(self.state["demo_metrics"].get("intel_actions", 0)) + 1
         self._apply_intraday_market_move(reason="player_talk", decay=0.76)
         self._refresh_derived_views()
-        return ActionResult(f"你花了 {charge} 铜币从 {npc['name']} 那里买到一条消息。", self.snapshot())
+        return self._finalize_player_ap_action(
+            f"你花了 {charge} 铜币从 {npc['name']} 那里买到一条消息。",
+            trigger="buy_intel",
+            ap_reason="买消息",
+        )
 
     def _npc_good_quote(self, npc: dict[str, Any], good_name: str, direction: int) -> tuple[int, str]:
         good = self._find_by_name(self.state["goods"], good_name)
@@ -3240,6 +3419,13 @@ class WorldEngine:
         ops["last_action"] = operation if success else str(ops.get("last_action", ""))
         self.state["stock_exchange_feedback"] = message
         self._check_stock_account_state(trigger=operation)
+        if success:
+            return self._finalize_player_ap_action(
+                message,
+                trigger=operation,
+                ap_reason="暗池操作",
+                rebuild_agent_prompts=False,
+            )
         return ActionResult(message, self._snapshot_after_refresh(rebuild_agent_prompts=False))
 
     def _reprice_stock_after_trade(self, stock: dict[str, Any], trade_cash: float, direction: int) -> None:
@@ -3650,7 +3836,12 @@ class WorldEngine:
             downgrade_line = f" 账户已从 {previous_tier_label} 降到 {tier_label}。" if self._stock_tier_rank(tier_label) < self._stock_tier_rank(previous_tier_label) else ""
             stealth_line = " 刀疤把交易所门口的视线都挡开了。" if stealth_cover else ""
             self.state["stock_exchange_feedback"] = f"买入 {stock_name} x{quantity}，成交额 {trade_value} 铜币，杠杆 {leverage}x，萨姆抽成 {fee}。{debt_line}{downgrade_line}{stealth_line}".strip()
-            return ActionResult(f"买入 {stock_name} x{quantity}。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+            return self._finalize_player_ap_action(
+                f"买入 {stock_name} x{quantity}。",
+                trigger="buy_stock",
+                ap_reason="股票买入",
+                rebuild_agent_prompts=False,
+            )
         if int(player["stock_holdings"].get(stock_name, 0)) < quantity:
             self.state["stock_exchange_feedback"] = "持仓不足，无法完成卖出。"
             return ActionResult("持仓不足。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
@@ -3682,7 +3873,12 @@ class WorldEngine:
         repay_line = f" 其中 {paydown} 已自动用于归还融资。" if paydown > 0 else ""
         stealth_line = " 刀疤把交易所门口的视线都挡开了。" if stealth_cover else ""
         self.state["stock_exchange_feedback"] = f"卖出 {stock_name} x{quantity}，回笼资金 {realized_cash} 铜币，萨姆抽成 {fee}。{repay_line}{downgrade_line}{stealth_line}".strip()
-        return ActionResult(f"卖出 {stock_name} x{quantity}。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        return self._finalize_player_ap_action(
+            f"卖出 {stock_name} x{quantity}。",
+            trigger="sell_stock",
+            ap_reason="股票卖出",
+            rebuild_agent_prompts=False,
+        )
 
     def _trade_stock_short_v2(self, stock_name: str, quantity: int, direction: int, leverage: int = 1) -> ActionResult:
         player = self._ensure_player_financial_state()
@@ -3737,7 +3933,12 @@ class WorldEngine:
             self._check_stock_account_state(trigger="short_stock")
             stealth_line = " 刀疤把交易所门口的视线都挡开了。" if stealth_cover else ""
             self.state["stock_exchange_feedback"] = f"做空 {stock_name} x{quantity}，名义金额 {trade_value} 铜币，杠杆 {leverage}x，萨姆抽成 {fee}。{stealth_line}".strip()
-            return ActionResult(f"做空 {stock_name} x{quantity}。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+            return self._finalize_player_ap_action(
+                f"做空 {stock_name} x{quantity}。",
+                trigger="short_stock",
+                ap_reason="股票做空",
+                rebuild_agent_prompts=False,
+            )
         if short_qty < quantity:
             self.state["stock_exchange_feedback"] = "空仓不足，无法平空。"
             return ActionResult("空仓不足。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
@@ -3774,7 +3975,12 @@ class WorldEngine:
         debt_line = f" 当前融资负债 {debt_now}。" if debt_now > 0 else ""
         stealth_line = " 刀疤把交易所门口的视线都挡开了。" if stealth_cover else ""
         self.state["stock_exchange_feedback"] = f"平空 {stock_name} x{quantity}，成交额 {trade_value} 铜币，盈亏 {pnl}，萨姆抽成 {fee}。{debt_line}{stealth_line}".strip()
-        return ActionResult(f"平空 {stock_name} x{quantity}。", self._snapshot_after_refresh(rebuild_agent_prompts=False))
+        return self._finalize_player_ap_action(
+            f"平空 {stock_name} x{quantity}。",
+            trigger="cover_short",
+            ap_reason="股票平空",
+            rebuild_agent_prompts=False,
+        )
 
     def _accept_task(self, task_id: str) -> ActionResult:
         player = self.state["player"]
@@ -5230,6 +5436,7 @@ class WorldEngine:
         self._decay_topic_registry()
         self._rebuild_talk_topics()
         self.state["active_topics"] = self._active_public_topics(limit=8)
+        self.state["player_intel"] = self._build_player_intel_view()
         self._decay_norm_registry()
         self.state["active_norms"] = self._active_norms_view(limit=8)
         self._sync_collective_actions()
@@ -5279,6 +5486,7 @@ class WorldEngine:
                 "indoor_activity": npc.get("indoor_activity", "away"),
                 "home_id": npc.get("home_id", ""),
                 "schedule_note": npc.get("schedule_note", ""),
+                "prepare_to_move": bool(npc.get("prepare_to_move", False)),
                 "lights_on": bool(npc.get("lights_on", False)),
                 "goal": npc["current_goal"],
                 "stance": npc["stance"],
@@ -5288,6 +5496,8 @@ class WorldEngine:
             }
             for npc in ranked[:6]
         ]
+        self._sync_dual_time_state()
+        dual_time = copy.deepcopy(self.state.get("dual_time", {}))
         macro = self.state["macro"]
         unrest_bias = "紧绷" if macro["worker_unrest"] >= 60 else "可控" if macro["worker_unrest"] < 50 else "升温"
         city_mood = "投机抬头" if macro["media_sentiment"] > 55 else "谨慎收缩" if macro["media_sentiment"] < 45 else "观望"
@@ -5332,6 +5542,7 @@ class WorldEngine:
                 ]
             ),
             "last_scene_capture_at": self.state.get("last_scene_capture_at", "未收到"),
+            "dual_time": dual_time,
         }
         player = self.state["player"]
         active_task_id = str(player.get("active_task_id", ""))
@@ -5347,6 +5558,7 @@ class WorldEngine:
         latest_trade = self.state.get("stock_trade_tape", [{}])[0] if self.state.get("stock_trade_tape") else {}
         latest_news = self.state["headline_news"][0] if self.state["headline_news"] else {}
         latest_rumor = self.state["rumor_log"][0] if self.state["rumor_log"] else {}
+        latest_intel = self.state["player_intel"][0] if self.state.get("player_intel") else {}
         lead_topic = self.state["active_topics"][0] if self.state["active_topics"] else self.state["talk_topics"][0] if self.state["talk_topics"] else {}
         lead_norm = self.state["active_norms"][0] if self.state["active_norms"] else {}
         lead_collective = self.state["active_collective_actions"][0] if self.state.get("active_collective_actions") else {}
@@ -5361,6 +5573,9 @@ class WorldEngine:
             objective = "敲响日钟，看事件、新闻和街区状态怎么反馈。"
         if int(metrics.get("days_ended", 0)) > 0:
             objective = "Demo 闭环已经形成，可以继续试不同赚钱路径。"
+        trusted_intel_count = sum(1 for row in self.state.get("player_intel", []) if str(row.get("trust_label", "")) == "可信")
+        verified_intel_count = sum(1 for row in self.state.get("player_intel", []) if bool(row.get("verified", False)))
+        expired_intel_count = sum(1 for row in self.state.get("player_intel", []) if bool(row.get("expired", False)))
         self.state["quick_hud"] = {
             "objective": objective,
             "market_flash": f"{hot_good} · {hot_stock}",
@@ -5387,6 +5602,20 @@ class WorldEngine:
             "market_tape": str(latest_trade.get("anonymous_label", "")),
             "reputation_flash": self.state["macro_summary"]["reputation_brief"],
             "shadow_flash": self.state["macro_summary"]["shadow_brief"],
+            "dual_time": dual_time,
+            "segment_label": str(dual_time.get("segment_label", "早晨")),
+            "segment_window": str(dual_time.get("segment_window", "08:00-12:00")),
+            "time_remaining": str(dual_time.get("realtime_remaining_label", "10:00")),
+            "time_warning": str(dual_time.get("warning_text", "")),
+            "ap_available": bool(dual_time.get("ap_available", True)),
+            "player_hunger": round(float(player.get("hunger", 100.0)), 1),
+            "player_stamina": round(float(player.get("stamina", 100.0)), 1),
+            "intel_trusted_count": trusted_intel_count,
+            "intel_verified_count": verified_intel_count,
+            "intel_expired_count": expired_intel_count,
+            "latest_intel_title": str(latest_intel.get("title", "")),
+            "latest_intel_status": str(latest_intel.get("summary_label", "")),
+            "latest_intel_summary": str(latest_intel.get("summary", "")),
         }
         self._snapshot_cache = copy.deepcopy(self.state)
 
@@ -5492,6 +5721,88 @@ class WorldEngine:
             return max(0.0, 0.4 - (value - threshold) / 35.0)
         return 0.2
 
+    def _intel_type_from_kind(self, kind: str) -> str:
+        if kind in {"asset", "finance", "trade", "company"}:
+            return "Market_Intel"
+        if kind in {"livelihood", "ration", "position", "family", "persona"}:
+            return "Persona_Intel"
+        return "Event_Intel"
+
+    def _intel_type_from_packet(self, packet: dict[str, Any]) -> str:
+        explicit = str(packet.get("intel_type", "")).strip()
+        if explicit:
+            return explicit
+        kind = str(packet.get("topic_kind", "")).strip()
+        if kind:
+            return self._intel_type_from_kind(kind)
+        return self._intel_type_from_kind(self._topic_kind_from_packet(packet))
+
+    def _intel_half_life_minutes(self, intel_type: str) -> int:
+        return int(INTEL_HALF_LIFE_MINUTES.get(intel_type, 120))
+
+    def _intel_dissemination_from_packet(self, packet: dict[str, Any]) -> int:
+        explicit = packet.get("dissemination_gradient")
+        if explicit is not None:
+            return max(1, min(5, int(explicit)))
+        source = str(packet.get("source", ""))
+        scope = str(packet.get("scope", "district"))
+        if "街头耳报" in source or "围观" in source:
+            return 3
+        if "广播" in source or scope == "city":
+            return 4
+        if str(packet.get("speaker_name", "")):
+            return 2
+        return 1
+
+    def _ensure_packet_intel_metadata(self, packet: dict[str, Any]) -> dict[str, Any]:
+        enriched = copy.deepcopy(packet)
+        intel_type = self._intel_type_from_packet(enriched)
+        authenticity = float(enriched.get("authenticity", self._topic_credibility_hint(enriched)))
+        reliability = float(enriched.get("reliability", enriched.get("credibility", authenticity)))
+        dissemination = self._intel_dissemination_from_packet(enriched)
+        half_life = int(enriched.get("half_life_minutes", self._intel_half_life_minutes(intel_type)))
+        distortion = float(
+            enriched.get(
+                "distortion",
+                max(0.0, min(0.85, (1.0 - authenticity) * 0.45 + max(0, dissemination - 1) * 0.08)),
+            )
+        )
+        fake_intel = bool(enriched.get("fake_intel", False)) or authenticity <= 0.24
+        counter_intel = bool(enriched.get("counter_intel", False))
+        tags = [str(tag) for tag in enriched.get("tags", []) if str(tag).strip()]
+        if fake_intel and "假消息" not in tags:
+            tags.append("假消息")
+        if counter_intel and "反制" not in tags:
+            tags.append("反制")
+        enriched["intel_type"] = intel_type
+        enriched["authenticity"] = round(max(0.05, min(0.99, authenticity)), 3)
+        enriched["reliability"] = round(max(0.05, min(0.99, reliability)), 3)
+        enriched["half_life_minutes"] = max(30, half_life)
+        enriched["dissemination_gradient"] = dissemination
+        enriched["distortion"] = round(max(0.0, min(0.95, distortion)), 3)
+        enriched["fake_intel"] = fake_intel
+        enriched["counter_intel"] = counter_intel
+        enriched["tags"] = tags
+        return enriched
+
+    def _packet_contradicts_topic(self, packet: dict[str, Any], topic: dict[str, Any]) -> bool:
+        packet_bucket, packet_name, packet_value = self._packet_primary_target(packet)
+        topic_bucket = str(topic.get("target_bucket", ""))
+        topic_name = str(topic.get("target_name", ""))
+        if packet_bucket and topic_bucket and packet_bucket == topic_bucket and packet_name and packet_name == topic_name:
+            topic_value = 0.0
+            if topic_bucket == "stocks_delta":
+                topic_value = float(dict(topic.get("stocks_delta", {})).get(packet_name, 0.0))
+            elif topic_bucket == "goods_delta":
+                topic_value = float(dict(topic.get("goods_delta", {})).get(packet_name, 0.0))
+            elif topic_bucket == "family_delta":
+                topic_value = float(dict(topic.get("family_delta", {})).get(packet_name, 0.0))
+            elif topic_bucket == "macro_delta":
+                topic_value = float(dict(topic.get("macro_delta", {})).get(packet_name, 0.0))
+            if packet_value and topic_value and packet_value * topic_value < 0:
+                return True
+        return bool(packet.get("counter_intel", False))
+
     def _build_intel_packet(
         self,
         district: str,
@@ -5577,7 +5888,7 @@ class WorldEngine:
                 tags.append(family)
 
         unique_tags = list(dict.fromkeys(tags))
-        return {
+        packet = {
             "id": f"rumor_{self.state['day']}_{len(self.state.get('rumor_log', []))}_{self.random.randint(100, 999)}",
             "district": district,
             "source": source,
@@ -5593,6 +5904,13 @@ class WorldEngine:
             "macro_delta": macro_delta,
             "family_delta": family_delta,
         }
+        credibility = self._topic_credibility_hint(packet)
+        packet["authenticity"] = credibility
+        packet["reliability"] = max(0.12, credibility - 0.04)
+        packet["half_life_minutes"] = self._intel_half_life_minutes(self._intel_type_from_packet(packet))
+        packet["dissemination_gradient"] = self._intel_dissemination_from_packet(packet)
+        packet["distortion"] = round(max(0.0, (1.0 - credibility) * 0.32), 3)
+        return packet
 
     def _world_tick(self) -> int:
         return max(0, (int(self.state.get("day", 1)) - 1) * 24 * 60 + int(self.state.get("clock_minutes", 0)))
@@ -5704,7 +6022,9 @@ class WorldEngine:
         return merged
 
     def _record_topic_from_packet(self, packet: dict[str, Any], intensity: float) -> dict[str, Any]:
+        packet = self._ensure_packet_intel_metadata(packet)
         kind = self._topic_kind_from_packet(packet)
+        intel_type = str(packet.get("intel_type", self._intel_type_from_kind(kind)))
         target_bucket, target_name, _target_value = self._packet_primary_target(packet)
         topic_id = self._topic_signature_from_packet(packet, kind, target_name)
         label = self._topic_label_from_packet(packet, kind, target_name)
@@ -5715,11 +6035,19 @@ class WorldEngine:
         summary = str(packet.get("line", "")).strip() or str(packet.get("body", "")).strip() or label
         speaker_id = str(packet.get("speaker_id", "")).strip()
         credibility = self._topic_credibility_hint(packet)
+        authenticity = float(packet.get("authenticity", credibility))
+        reliability = float(packet.get("reliability", credibility))
+        half_life = int(packet.get("half_life_minutes", self._intel_half_life_minutes(intel_type)))
+        dissemination = int(packet.get("dissemination_gradient", self._intel_dissemination_from_packet(packet)))
+        distortion = float(packet.get("distortion", 0.0))
+        fake_intel = bool(packet.get("fake_intel", False))
+        counter_intel = bool(packet.get("counter_intel", False))
         if topic is None:
             topic = {
                 "id": topic_id,
                 "signature": topic_id,
                 "kind": kind,
+                "intel_type": intel_type,
                 "status": "emerging",
                 "scope": str(packet.get("scope", "district")) or "district",
                 "district": str(packet.get("district", "")),
@@ -5738,6 +6066,21 @@ class WorldEngine:
                 "mention_count": 1,
                 "spread_count": 1,
                 "source_count": 1,
+                "verification_count": 1,
+                "verified": bool(packet.get("verified", False)),
+                "ledger_verified": bool(packet.get("ledger_verified", False)),
+                "expired": False,
+                "lost": False,
+                "authenticity": round(max(0.05, min(0.99, authenticity)), 3),
+                "reliability": round(max(0.05, min(0.99, reliability)), 3),
+                "half_life_minutes": max(30, half_life),
+                "dissemination_gradient": max(1, min(5, dissemination)),
+                "distortion_level": round(max(0.0, min(0.95, distortion)), 3),
+                "counter_intel": counter_intel,
+                "false_intel": fake_intel,
+                "counter_intel_count": 1 if counter_intel else 0,
+                "false_intel_count": 1 if fake_intel else 0,
+                "contradiction_count": 1 if counter_intel else 0,
                 "sources": [source],
                 "speaker_ids": [speaker_id] if speaker_id else [],
                 "tags": list(dict.fromkeys([str(tag) for tag in packet.get("tags", [])])),
@@ -5755,7 +6098,9 @@ class WorldEngine:
             }
             topic_registry.append(topic)
         else:
+            contradiction = self._packet_contradicts_topic(packet, topic)
             topic["status"] = "active"
+            topic["intel_type"] = intel_type
             topic["scope"] = str(packet.get("scope", topic.get("scope", "district"))) or "district"
             topic["district"] = str(packet.get("district", topic.get("district", "")))
             topic["label"] = str(topic.get("label", "")) or label
@@ -5782,6 +6127,36 @@ class WorldEngine:
             topic["speaker_ids"] = speaker_ids[:8]
             topic["tags"] = list(dict.fromkeys([*list(topic.get("tags", [])), *[str(tag) for tag in packet.get("tags", [])]]))[:12]
             topic["recent_lines"] = [summary, *[str(value) for value in topic.get("recent_lines", []) if str(value).strip() and str(value) != summary]][:4]
+            topic["authenticity"] = round(max(0.05, min(0.99, float(topic.get("authenticity", 0.5)) * 0.68 + authenticity * 0.32)), 3)
+            topic["reliability"] = round(
+                max(
+                    0.05,
+                    min(
+                        0.99,
+                        float(topic.get("reliability", 0.4)) * 0.58
+                        + reliability * 0.42
+                        + (0.08 if bool(topic.get("ledger_verified", False)) else 0.0),
+                    ),
+                ),
+                3,
+            )
+            topic["half_life_minutes"] = max(30, int(topic.get("half_life_minutes", half_life)))
+            topic["dissemination_gradient"] = max(int(topic.get("dissemination_gradient", 1)), min(5, dissemination))
+            topic["distortion_level"] = round(
+                max(
+                    0.0,
+                    min(
+                        0.95,
+                        float(topic.get("distortion_level", 0.0)) * 0.74
+                        + distortion * 0.26
+                        + (0.06 if contradiction else 0.0),
+                    ),
+                ),
+                3,
+            )
+            topic["counter_intel_count"] = int(topic.get("counter_intel_count", 0)) + (1 if counter_intel or contradiction else 0)
+            topic["false_intel_count"] = int(topic.get("false_intel_count", 0)) + (1 if fake_intel else 0)
+            topic["contradiction_count"] = int(topic.get("contradiction_count", 0)) + (1 if contradiction else 0)
             topic["goods_delta"] = self._merge_delta_map(topic.get("goods_delta", {}), packet.get("goods_delta", {}))
             topic["stocks_delta"] = self._merge_delta_map(topic.get("stocks_delta", {}), packet.get("stocks_delta", {}))
             topic["family_delta"] = self._merge_delta_map(topic.get("family_delta", {}), packet.get("family_delta", {}))
@@ -5789,8 +6164,19 @@ class WorldEngine:
             topic["last_seen_day"] = int(self.state.get("day", 1))
             topic["last_seen_minute"] = int(self.state.get("clock_minutes", 0))
             topic["last_seen_tick"] = tick
+        topic["source_count"] = len([str(value) for value in topic.get("sources", []) if str(value).strip()])
+        topic["verification_count"] = max(int(topic.get("verification_count", 1)), int(topic.get("source_count", 1)))
+        topic["verified"] = bool(topic.get("ledger_verified", False)) or int(topic.get("verification_count", 1)) >= 2
+        topic["counter_intel"] = bool(topic.get("counter_intel_count", 0)) or int(topic.get("deny_count", 0)) > 0
+        topic["false_intel"] = bool(topic.get("false_intel_count", 0)) and (
+            float(topic.get("authenticity", 0.5)) < 0.35 or int(topic.get("contradiction_count", 0)) >= int(topic.get("verification_count", 1))
+        )
+        topic["expired"] = False
+        topic["lost"] = False
         if float(topic.get("heat", 0.0)) >= 0.62:
             topic["status"] = "active"
+        elif bool(topic.get("counter_intel", False)) and not bool(topic.get("verified", False)):
+            topic["status"] = "contested"
         elif int(topic.get("mention_count", 0)) >= 2:
             topic["status"] = "warming"
         else:
@@ -5810,17 +6196,47 @@ class WorldEngine:
         keep_rows: list[dict[str, Any]] = []
         for topic in self.state.get("topic_registry", []):
             row = copy.deepcopy(topic)
+            half_life = max(30, int(row.get("half_life_minutes", 120)))
             row["heat"] = round(max(0.0, min(1.0, float(row.get("heat", 0.0)) * heat_factor)), 3)
             row["novelty"] = round(max(0.0, min(1.0, float(row.get("novelty", 0.0)) * novelty_factor)), 3)
             age = current_tick - int(row.get("last_seen_tick", current_tick))
+            reliability_decay = pow(0.5, delta / max(float(half_life), 1.0))
+            if not bool(row.get("verified", False)):
+                row["reliability"] = round(max(0.05, min(0.99, float(row.get("reliability", 0.4)) * reliability_decay)), 3)
+            dissemination = max(int(row.get("dissemination_gradient", 1)), min(5, 1 + int(math.log2(max(2, int(row.get("spread_count", 1)) + 1)))))
+            row["dissemination_gradient"] = dissemination
+            row["distortion_level"] = round(
+                max(
+                    0.0,
+                    min(
+                        0.95,
+                        float(row.get("distortion_level", 0.0)) * 0.94
+                        + max(0, dissemination - 1) * 0.012
+                        + int(row.get("contradiction_count", 0)) * 0.008,
+                    ),
+                ),
+                3,
+            )
             if float(row.get("suppression_level", 0.0)) > 0.0:
                 row["suppression_level"] = round(max(0.0, min(1.0, float(row.get("suppression_level", 0.0)) * 0.9975)), 3)
-            if float(row.get("heat", 0.0)) >= 0.58:
+            expiry_window = half_life * (2 if str(row.get("intel_type", "")) == "Market_Intel" else 1 if str(row.get("intel_type", "")) == "Event_Intel" else 3)
+            row["expired"] = age >= expiry_window
+            if bool(row.get("expired", False)):
+                row["status"] = "expired"
+                row["heat"] = round(max(0.0, float(row.get("heat", 0.0)) * 0.72), 3)
+            elif float(row.get("heat", 0.0)) >= 0.58:
                 row["status"] = "active"
+            elif bool(row.get("counter_intel", False)) and not bool(row.get("verified", False)):
+                row["status"] = "contested"
             elif float(row.get("heat", 0.0)) >= 0.22:
                 row["status"] = "cooling"
             else:
                 row["status"] = "dormant"
+            row["verified"] = bool(row.get("ledger_verified", False)) or int(row.get("verification_count", 1)) >= 2
+            row["counter_intel"] = bool(row.get("counter_intel_count", 0)) or int(row.get("deny_count", 0)) > 0
+            row["false_intel"] = bool(row.get("false_intel_count", 0)) and (
+                float(row.get("authenticity", 0.5)) < 0.35 or int(row.get("contradiction_count", 0)) >= int(row.get("verification_count", 1))
+            )
             if age > 3 * 24 * 60 and float(row.get("heat", 0.0)) < 0.08:
                 continue
             keep_rows.append(row)
@@ -5844,13 +6260,24 @@ class WorldEngine:
         return {
             "id": str(topic.get("id", "")),
             "kind": kind,
+            "intel_type": str(topic.get("intel_type", self._intel_type_from_kind(kind))),
             "district": district_name,
             "label": str(topic.get("label", "")),
             "summary": str(topic.get("summary", "")),
             "heat": round(float(topic.get("heat", 0.0)), 3),
             "credibility": round(float(topic.get("credibility", 0.0)), 3),
+            "authenticity": round(float(topic.get("authenticity", topic.get("credibility", 0.0))), 3),
+            "reliability": round(float(topic.get("reliability", topic.get("credibility", 0.0))), 3),
             "novelty": round(float(topic.get("novelty", 0.0)), 3),
             "spread_count": int(topic.get("spread_count", 0)),
+            "verification_count": int(topic.get("verification_count", 1)),
+            "verified": bool(topic.get("verified", False)),
+            "expired": bool(topic.get("expired", False)),
+            "false_intel": bool(topic.get("false_intel", False)),
+            "counter_intel": bool(topic.get("counter_intel", False)),
+            "half_life_minutes": int(topic.get("half_life_minutes", 120)),
+            "dissemination_gradient": int(topic.get("dissemination_gradient", 1)),
+            "distortion_level": round(float(topic.get("distortion_level", 0.0)), 3),
             "status": str(topic.get("status", "")),
             "tags": list(topic.get("tags", [])),
             "npc_ids": npc_ids,
@@ -5876,6 +6303,97 @@ class WorldEngine:
             topics.append(self._topic_to_talk_topic(topic))
         topics.sort(key=lambda item: (float(item.get("heat", 0.0)), float(item.get("credibility", 0.0))), reverse=True)
         return topics[:limit]
+
+    def _intel_status_summary(self, topic: dict[str, Any]) -> tuple[str, str, str]:
+        reliability = float(topic.get("reliability", topic.get("credibility", 0.4)))
+        if bool(topic.get("false_intel", False)):
+            trust = "不可信"
+        elif reliability >= 0.72 or bool(topic.get("verified", False)):
+            trust = "可信"
+        elif reliability >= 0.42:
+            trust = "存疑"
+        else:
+            trust = "低可信"
+        verification = "已验证" if bool(topic.get("verified", False)) else "未验证"
+        expiry = "已过期" if bool(topic.get("expired", False)) else "有效"
+        return trust, verification, expiry
+
+    def _build_player_intel_view(self) -> list[dict[str, Any]]:
+        current_tick = self._world_tick()
+        known_ids = {str(value) for value in self.state.get("player", {}).get("known_intel_ids", []) if str(value).strip()}
+        items: list[dict[str, Any]] = []
+        for topic in self.state.get("topic_registry", []):
+            topic_id = str(topic.get("id", ""))
+            if topic_id not in known_ids:
+                continue
+            trust_label, verification_label, expiry_label = self._intel_status_summary(topic)
+            age_minutes = max(0, current_tick - int(topic.get("last_seen_tick", current_tick)))
+            items.append(
+                {
+                    "id": topic_id,
+                    "title": str(topic.get("label", "")),
+                    "summary": str(topic.get("summary", "")),
+                    "district": str(topic.get("district", "")),
+                    "intel_type": str(topic.get("intel_type", "Event_Intel")),
+                    "authenticity": round(float(topic.get("authenticity", 0.5)), 3),
+                    "reliability": round(float(topic.get("reliability", topic.get("credibility", 0.5))), 3),
+                    "verified": bool(topic.get("verified", False)),
+                    "expired": bool(topic.get("expired", False)),
+                    "false_intel": bool(topic.get("false_intel", False)),
+                    "counter_intel": bool(topic.get("counter_intel", False)),
+                    "dissemination_gradient": int(topic.get("dissemination_gradient", 1)),
+                    "half_life_minutes": int(topic.get("half_life_minutes", 120)),
+                    "age_minutes": age_minutes,
+                    "status": str(topic.get("status", "")),
+                    "trust_label": trust_label,
+                    "verification_label": verification_label,
+                    "expiry_label": expiry_label,
+                    "summary_label": f"{trust_label} / {verification_label} / {expiry_label}",
+                    "source_count": int(topic.get("source_count", 1)),
+                    "verification_count": int(topic.get("verification_count", 1)),
+                    "distortion_level": round(float(topic.get("distortion_level", 0.0)), 3),
+                    "tags": list(topic.get("tags", [])),
+                }
+            )
+        items.sort(
+            key=lambda row: (
+                bool(row.get("expired", False)),
+                not bool(row.get("verified", False)),
+                -float(row.get("reliability", 0.0)),
+                int(row.get("age_minutes", 0)),
+            )
+        )
+        return items[:12]
+
+    def _verify_player_intel(self, topic_id: str = "") -> dict[str, Any] | None:
+        known_ids = {str(value) for value in self.state.get("player", {}).get("known_intel_ids", []) if str(value).strip()}
+        candidate: dict[str, Any] | None = None
+        if topic_id:
+            candidate = self._topic_row_by_id(topic_id)
+            if candidate and str(candidate.get("id", "")) not in known_ids:
+                candidate = None
+        if candidate is None:
+            for topic in self.state.get("topic_registry", []):
+                if str(topic.get("id", "")) not in known_ids:
+                    continue
+                if bool(topic.get("verified", False)):
+                    continue
+                candidate = topic
+                break
+        if candidate is None:
+            return None
+        candidate["ledger_verified"] = True
+        candidate["verified"] = True
+        candidate["verification_count"] = max(2, int(candidate.get("verification_count", 1)))
+        candidate["reliability"] = round(min(0.99, max(float(candidate.get("reliability", 0.4)), float(candidate.get("authenticity", 0.5)) + 0.16)), 3)
+        candidate["credibility"] = round(min(0.99, max(float(candidate.get("credibility", 0.4)), float(candidate.get("reliability", 0.4)))), 3)
+        candidate["expired"] = False
+        candidate["lost"] = False
+        candidate["status"] = "verified"
+        candidate["last_seen_tick"] = self._world_tick()
+        candidate["last_seen_day"] = int(self.state.get("day", 1))
+        candidate["last_seen_minute"] = int(self.state.get("clock_minutes", 0))
+        return copy.deepcopy(candidate)
 
     def _npc_topic_digest(self, npc: dict[str, Any]) -> str:
         district_name = str(npc.get("district", ""))
@@ -7508,8 +8026,8 @@ class WorldEngine:
         promote_news: bool,
         intensity: float,
     ) -> None:
-        topic_row = self._record_topic_from_packet(packet, intensity)
-        enriched_packet = copy.deepcopy(packet)
+        enriched_packet = self._ensure_packet_intel_metadata(packet)
+        topic_row = self._record_topic_from_packet(enriched_packet, intensity)
         enriched_packet["topic_id"] = str(topic_row.get("id", ""))
         enriched_packet["topic_label"] = str(topic_row.get("label", ""))
         enriched_packet["topic_kind"] = str(topic_row.get("kind", ""))
@@ -7539,6 +8057,10 @@ class WorldEngine:
             player = self.state["player"]
             player["rumors"].append(enriched_packet["line"])
             player["rumors"] = player["rumors"][-6:]
+            known_ids = [str(value) for value in player.get("known_intel_ids", []) if str(value).strip()]
+            if str(topic_row.get("id", "")) not in known_ids:
+                known_ids.insert(0, str(topic_row.get("id", "")))
+            player["known_intel_ids"] = known_ids[:12]
 
         self.state["local_broadcasts"].insert(
             0,
@@ -8671,6 +9193,7 @@ class WorldEngine:
         packet = self._build_intel_packet(district_name, source=f"{npc['name']}的口风", speaker=npc)
         packet["topic_id"] = str(topic.get("source_topic_id", topic.get("id", "")))
         packet["topic_kind"] = str(topic.get("kind", ""))
+        packet["intel_type"] = str(topic.get("intel_type", self._intel_type_from_kind(str(topic.get("kind", "")))))
         packet["title"] = str(topic.get("label", packet["title"]))
         packet["body"] = f"{npc['name']} 提起：{topic.get('summary', packet['body'])}"
         packet["line"] = str(topic.get("summary", packet["line"]))
@@ -8680,6 +9203,17 @@ class WorldEngine:
         packet["macro_delta"] = copy.deepcopy(impacts.get("macro", packet.get("macro_delta", {})))
         packet["family_delta"] = copy.deepcopy(impacts.get("families", packet.get("family_delta", {})))
         packet["tags"] = list(dict.fromkeys(list(topic.get("tags", [])) + list(packet.get("tags", []))))
+        if topic.get("authenticity") is not None:
+            packet["authenticity"] = float(topic.get("authenticity", packet.get("authenticity", 0.5)))
+        if topic.get("reliability") is not None:
+            packet["reliability"] = float(topic.get("reliability", packet.get("reliability", 0.5)))
+        if topic.get("half_life_minutes") is not None:
+            packet["half_life_minutes"] = int(topic.get("half_life_minutes", packet.get("half_life_minutes", 120)))
+        if topic.get("dissemination_gradient") is not None:
+            packet["dissemination_gradient"] = int(topic.get("dissemination_gradient", packet.get("dissemination_gradient", 1)))
+        packet["distortion"] = float(topic.get("distortion_level", packet.get("distortion", 0.0)))
+        packet["fake_intel"] = bool(topic.get("false_intel", packet.get("fake_intel", False)))
+        packet["counter_intel"] = bool(topic.get("counter_intel", packet.get("counter_intel", False)))
         return packet
 
     def _talk_topics_for_npc(self, npc_id: str, district_name: str = "") -> list[dict[str, Any]]:
@@ -8964,6 +9498,8 @@ class WorldEngine:
             "friendly": f"我不是来压你话的，就想听听你怎么看 {topic.get('label', npc['district'])}。",
             "hardball": f"别绕了，{topic.get('label', npc['district'])} 到底是谁在做局？",
         }.get(approach, f"最近 {topic.get('label', npc['district'])} 的风向到底怎么走？")
+        if bool(self.state.get("dual_time", {}).get("warning_active", False)):
+            return [player_line, f"{npc['name']}：我得走了，下次再说。"]
         if register == "owned":
             reply = f"{npc['name']}：{salutation}，你这边的话我记着。明话我直接给你：{topic.get('summary', '这阵风已经写进盘口和人心里了。')}"
         elif register == "bought":
@@ -9001,42 +9537,271 @@ class WorldEngine:
     def _distance(self, a: dict[str, Any], b: dict[str, Any]) -> float:
         return ((a["x"] - b["x"]) ** 2 + (a["y"] - b["y"]) ** 2) ** 0.5
 
+    def _clock_exact_minutes(self) -> float:
+        return float(self.state.get("clock_exact_minutes", float(self.state.get("clock_minutes", 8 * 60))))
+
+    def _normalized_clock_minutes(self, value: float | None = None) -> float:
+        minutes = self._clock_exact_minutes() if value is None else float(value)
+        minutes %= 24 * 60
+        if minutes < 0.0:
+            minutes += 24 * 60
+        return minutes
+
+    def _set_clock_exact_minutes(self, value: float) -> None:
+        normalized = max(0.0, float(value))
+        self.state["clock_exact_minutes"] = normalized
+        self.state["clock_minutes"] = int(max(0.0, math.floor(normalized)))
+
+    def _format_clock_label(self, minutes: int | float) -> str:
+        normalized = int(self._normalized_clock_minutes(float(minutes)))
+        return f"{normalized // 60:02d}:{normalized % 60:02d}"
+
+    def _format_countdown(self, seconds: float) -> str:
+        total = max(0, int(math.ceil(seconds)))
+        return f"{total // 60:02d}:{total % 60:02d}"
+
+    def _current_time_window(self, clock_minutes: float | None = None) -> dict[str, Any]:
+        minute = self._normalized_clock_minutes(clock_minutes)
+        for window in TIME_WINDOWS:
+            start = float(window["start"])
+            end = float(window["end"])
+            if start <= minute < end:
+                return dict(window)
+        return dict(TIME_WINDOWS[0])
+
+    def _window_minutes_per_second(self, window: dict[str, Any]) -> float:
+        span = float(window.get("end", 0.0)) - float(window.get("start", 0.0))
+        real_seconds = max(1.0, float(window.get("real_seconds", 1.0)))
+        return span / real_seconds
+
+    def _current_ap_cycle_key(self, day: int | None = None, clock_minutes: float | None = None) -> str:
+        current_day = int(day if day is not None else self.state.get("day", 1))
+        minute = self._normalized_clock_minutes(clock_minutes)
+        if minute < 8 * 60:
+            return f"{max(1, current_day - 1)}:AP4"
+        if minute < 12 * 60:
+            return f"{current_day}:AP1"
+        if minute < 14 * 60:
+            return f"{current_day}:AP2"
+        if minute < 18 * 60:
+            return f"{current_day}:AP3"
+        return f"{current_day}:AP4"
+
+    def _segment_progress_snapshot(self, clock_minutes: float | None = None) -> dict[str, Any]:
+        minute = self._normalized_clock_minutes(clock_minutes)
+        window = self._current_time_window(minute)
+        segment_id = str(window.get("segment_id", "AP1"))
+        if segment_id == "AP4":
+            total_seconds = 15 * 60
+            if minute >= 18 * 60:
+                elapsed_seconds = (minute - 18 * 60) / self._window_minutes_per_second(window)
+            else:
+                evening_window = dict(TIME_WINDOWS[3])
+                elapsed_seconds = float(evening_window.get("real_seconds", 600)) + minute / self._window_minutes_per_second(window)
+        else:
+            total_seconds = float(window.get("real_seconds", 600))
+            elapsed_seconds = (minute - float(window.get("start", 0.0))) / self._window_minutes_per_second(window)
+        remaining_seconds = max(0.0, total_seconds - elapsed_seconds)
+        return {
+            "segment_id": segment_id,
+            "segment_label": str(window.get("segment_label", "早晨")),
+            "segment_window": str(window.get("segment_window", "")),
+            "anchor_clock": int(window.get("anchor_clock", 12 * 60)),
+            "anchor_day_delta": int(window.get("anchor_day_delta", 0)),
+            "realtime_total_seconds": int(round(total_seconds)),
+            "realtime_elapsed_seconds": round(max(0.0, elapsed_seconds), 2),
+            "realtime_remaining_seconds": round(remaining_seconds, 2),
+            "warning_active": remaining_seconds <= 60.0,
+            "stamina_restore_pct": float(window.get("stamina_restore_pct", 0.0)),
+            "hunger_restore": float(window.get("hunger_restore", 0.0)),
+            "rate_minutes_per_second": round(self._window_minutes_per_second(window), 4),
+        }
+
+    def _sync_dual_time_state(self) -> None:
+        dual = copy.deepcopy(self.state.get("dual_time", {}))
+        segment = self._segment_progress_snapshot()
+        cycle_key = self._current_ap_cycle_key()
+        previous_cycle_key = str(dual.get("cycle_key", ""))
+        if previous_cycle_key != cycle_key:
+            dual["ap_available"] = True
+        dual.setdefault("ap_available", True)
+        dual["cycle_key"] = cycle_key
+        dual["segment_id"] = str(segment.get("segment_id", "AP1"))
+        dual["segment_label"] = str(segment.get("segment_label", "早晨"))
+        dual["segment_window"] = str(segment.get("segment_window", "08:00-12:00"))
+        dual["clock_label"] = self._clock_label()
+        dual["anchor_label"] = self._format_clock_label(int(segment.get("anchor_clock", 12 * 60)))
+        dual["anchor_day_delta"] = int(segment.get("anchor_day_delta", 0))
+        dual["realtime_total_seconds"] = int(segment.get("realtime_total_seconds", 600))
+        dual["realtime_elapsed_seconds"] = float(segment.get("realtime_elapsed_seconds", 0.0))
+        dual["realtime_remaining_seconds"] = float(segment.get("realtime_remaining_seconds", 0.0))
+        dual["realtime_remaining_label"] = self._format_countdown(float(segment.get("realtime_remaining_seconds", 0.0)))
+        dual["warning_active"] = bool(segment.get("warning_active", False))
+        dual["warning_text"] = "我得走了，下次再说。" if bool(segment.get("warning_active", False)) else ""
+        dual["ap_spent"] = not bool(dual.get("ap_available", True))
+        dual["stamina_restore_pct"] = float(segment.get("stamina_restore_pct", 0.0))
+        dual["hunger_restore"] = float(segment.get("hunger_restore", 0.0))
+        dual["rate_minutes_per_second"] = float(segment.get("rate_minutes_per_second", 0.4))
+        self.state["dual_time"] = dual
+
+    def _apply_realtime_player_decay(self, minutes_passed: float) -> None:
+        if minutes_passed <= 0.0:
+            return
+        player = self.state.get("player", {})
+        hunger_before = float(player.get("hunger", 100.0))
+        hunger_after = max(0.0, hunger_before - minutes_passed)
+        stamina_rate = 0.5 * (2.0 if hunger_after < 20.0 else 1.0)
+        stamina_after = max(0.0, float(player.get("stamina", 100.0)) - minutes_passed * stamina_rate)
+        player["hunger"] = round(hunger_after, 2)
+        player["stamina"] = round(stamina_after, 2)
+
+    def _restore_player_for_ap_resolution(self, window: dict[str, Any]) -> None:
+        player = self.state.get("player", {})
+        player["stamina"] = round(
+            min(100.0, float(player.get("stamina", 100.0)) + float(window.get("stamina_restore_pct", 0.0))),
+            2,
+        )
+        hunger_restore = float(window.get("hunger_restore", 0.0))
+        if hunger_restore > 0.0:
+            player["hunger"] = round(min(100.0, float(player.get("hunger", 100.0)) + hunger_restore), 2)
+
+    def _mark_player_intel_timeout(self) -> None:
+        known_ids = {str(value) for value in self.state.get("player", {}).get("known_intel_ids", []) if str(value).strip()}
+        if not known_ids:
+            return
+        for topic in self.state.get("topic_registry", []):
+            if str(topic.get("id", "")) not in known_ids:
+                continue
+            if str(topic.get("intel_type", "")) != "Event_Intel":
+                continue
+            if bool(topic.get("expired", False)):
+                continue
+            topic["expired"] = True
+            topic["status"] = "expired"
+            topic["lost"] = True
+            break
+
+    def _force_segment_timeout(self, note: str = "你由于优柔寡断虚度了这段时光。") -> None:
+        self._sync_dual_time_state()
+        dual = self.state.setdefault("dual_time", {})
+        if not bool(dual.get("ap_available", True)):
+            return
+        dual["ap_available"] = False
+        dual["last_resolution_kind"] = "timeout"
+        dual["last_transition_note"] = note
+        dual["forced_timeout_count"] = int(dual.get("forced_timeout_count", 0)) + 1
+        self._mark_player_intel_timeout()
+        self.state["global_news"].insert(
+            0,
+            {
+                "title": f"{dual.get('segment_label', '这段时光')}被空耗掉了",
+                "body": note,
+                "tags": ["时间", "空转"],
+                "scope": "player",
+            },
+        )
+        self.state["global_news"] = self.state["global_news"][:8]
+
+    def _can_take_ap_action(self) -> tuple[bool, str]:
+        self._sync_dual_time_state()
+        dual = self.state.get("dual_time", {})
+        if bool(dual.get("ap_available", True)):
+            return True, ""
+        return False, "时间过于仓促，该目标已离开原位或正忙。"
+
+    def _advance_clock_by_minutes(self, minutes: float, *, trigger: str, apply_player_decay: bool = False) -> None:
+        remaining = max(0.0, float(minutes))
+        while remaining > 1e-6:
+            current_exact = self._clock_exact_minutes()
+            step = min(remaining, 24 * 60 - current_exact)
+            if step <= 1e-6:
+                self._roll_to_next_day(trigger)
+                continue
+            start_floor = int(math.floor(current_exact))
+            end_exact = current_exact + step
+            end_floor = int(math.floor(max(current_exact, end_exact - 1e-6)))
+            whole_minutes = max(0, end_floor - start_floor)
+            self._set_clock_exact_minutes(end_exact)
+            if whole_minutes > 0:
+                self._apply_clock_state()
+                self._apply_collective_followups(whole_minutes)
+                self._apply_npc_schedule()
+            remaining -= step
+            if self._clock_exact_minutes() >= 24 * 60 - 1e-6:
+                self._roll_to_next_day(trigger)
+        self._apply_clock_state()
+        self._apply_npc_schedule()
+        self._sync_dual_time_state()
+
+    def _advance_to_current_anchor(self, *, trigger: str, ap_reason: str) -> None:
+        self._sync_dual_time_state()
+        dual = self.state.get("dual_time", {})
+        window = self._current_time_window()
+        minutes_now = self._clock_exact_minutes()
+        target_clock = float(window.get("anchor_clock", 12 * 60))
+        minutes_to_target = target_clock - minutes_now
+        if int(window.get("anchor_day_delta", 0)) > 0 or minutes_to_target < 0.0:
+            minutes_to_target = (24 * 60 - minutes_now) + target_clock
+        dual["ap_available"] = False
+        dual["last_resolution_kind"] = "ap_action"
+        dual["last_ap_action"] = ap_reason
+        dual["last_transition_note"] = f"{window.get('segment_label', '这段时光')}被用在“{ap_reason}”上，时间推进到了下一个锚点。"
+        self._restore_player_for_ap_resolution(window)
+        if minutes_to_target > 1e-6:
+            self._advance_clock_by_minutes(minutes_to_target, trigger=trigger, apply_player_decay=False)
+        self.state["last_tick_at"] = time.time()
+        self._sync_dual_time_state()
+
     def _advance_realtime_clock(self) -> None:
         last_tick = float(self.state.get("last_tick_at", time.time()))
         now = time.time()
         elapsed = max(0.0, now - last_tick)
         if elapsed < 1.0:
             self.state["last_tick_at"] = now
+            self._sync_dual_time_state()
             return
         self.state["last_tick_at"] = now
-        self._advance_clock(int(elapsed * 5.0))
+        remaining_seconds = elapsed
+        while remaining_seconds > 1e-6:
+            self._sync_dual_time_state()
+            window = self._current_time_window()
+            rate = self._window_minutes_per_second(window)
+            current_exact = self._clock_exact_minutes()
+            boundary = float(window.get("end", 24 * 60))
+            minutes_left = max(0.0, boundary - current_exact)
+            if minutes_left <= 1e-6:
+                if boundary >= 24 * 60 - 1e-6:
+                    self._roll_to_next_day("realtime")
+                    continue
+                break
+            seconds_to_boundary = minutes_left / max(rate, 1e-6)
+            if remaining_seconds >= seconds_to_boundary - 1e-6:
+                if int(window.get("anchor_clock", -1)) == int(boundary):
+                    self._force_segment_timeout()
+                self._advance_clock_by_minutes(minutes_left, trigger="realtime", apply_player_decay=False)
+                self._apply_realtime_player_decay(seconds_to_boundary / 60.0)
+                remaining_seconds -= seconds_to_boundary
+                if boundary >= 24 * 60 - 1e-6:
+                    self._roll_to_next_day("realtime")
+                continue
+            self._advance_clock_by_minutes(remaining_seconds * rate, trigger="realtime", apply_player_decay=False)
+            self._apply_realtime_player_decay(remaining_seconds / 60.0)
+            remaining_seconds = 0.0
+        self.state["last_tick_at"] = now
+        self._sync_dual_time_state()
 
     def _advance_clock(self, minutes: int) -> None:
         if minutes <= 0:
             return
-        remaining = minutes
-        day_end_minutes = 23 * 60 + 45
-        while remaining > 0:
-            current = int(self.state.get("clock_minutes", 8 * 60))
-            if current >= day_end_minutes:
-                self._roll_to_next_day("realtime")
-                continue
-            step = min(remaining, day_end_minutes - current)
-            self.state["clock_minutes"] = current + step
-            self._apply_clock_state()
-            self._apply_collective_followups(step)
-            self._apply_npc_schedule()
-            remaining -= step
+        self._advance_clock_by_minutes(float(minutes), trigger="scripted", apply_player_decay=False)
 
     def _roll_to_next_day(self, trigger: str = "realtime") -> None:
-        previous_clock = int(self.state.get("clock_minutes", 8 * 60))
         self._run_livelihood_tick(trigger)
         self._settle_company_operations(trigger)
         self.state["day"] += 1
-        self.state["clock_minutes"] = 6 * 60 + self.random.randint(0, 45)
+        self._set_clock_exact_minutes(max(0.0, self._clock_exact_minutes() - 24 * 60))
         self._apply_clock_state()
-        overnight_minutes = max(1, (24 * 60 - previous_clock) + int(self.state.get("clock_minutes", 6 * 60)))
-        self._apply_collective_followups(overnight_minutes)
+        self._apply_collective_followups(1)
         self._decay_district_signals()
         event = self._pick_event_for_day()
         self.state["pending_events"] = [event]
@@ -9052,10 +9817,11 @@ class WorldEngine:
         if trigger != "realtime":
             self._generate_ai_pulse(trigger="end_day")
         self._apply_npc_schedule()
+        self._sync_dual_time_state()
         self._refresh_derived_views()
 
     def _apply_clock_state(self) -> None:
-        minutes = int(self.state.get("clock_minutes", 8 * 60))
+        minutes = int(self._normalized_clock_minutes())
         weather = self._update_weather(minutes)
         solar_ratio = max(0.0, math.cos((float(minutes) - 720.0) / 720.0 * math.pi))
         if minutes < 5 * 60 or minutes >= 20 * 60:
@@ -9269,8 +10035,9 @@ class WorldEngine:
         }
 
     def _apply_npc_schedule(self) -> None:
-        minutes = int(self.state.get("clock_minutes", 8 * 60))
+        minutes = int(self._normalized_clock_minutes())
         period = str(self.state.get("time_period", "day"))
+        warning_active = bool(self.state.get("dual_time", {}).get("warning_active", False))
         for npc in self.state["npcs"]:
             work_anchor = {"x": float(npc.get("work_x", npc.get("x", 0.0))), "y": float(npc.get("work_y", npc.get("y", 0.0)))}
             home_anchor = {"x": float(npc.get("home_x", npc.get("x", 0.0))), "y": float(npc.get("home_y", npc.get("y", 0.0)))}
@@ -9340,6 +10107,7 @@ class WorldEngine:
             npc["y"] = round(target["y"] + route_y, 1)
             npc["activity"] = activity
             npc["home_state"] = home_state
+            npc["prepare_to_move"] = warning_active
             npc["indoor_activity"] = self._indoor_activity_for_npc(npc, activity, home_state, minutes)
             npc["lights_on"] = activity == "home" and (period in {"dawn", "dusk", "night"} or home_state in {"sleeping", "evening_home"})
             carry_prop, carry_alpha = self._carry_state_for_npc(
@@ -9357,6 +10125,8 @@ class WorldEngine:
                 npc["schedule_note"] = str(collective_override.get("schedule_note", npc.get("schedule_note", "")))
             elif social_override:
                 npc["schedule_note"] = str(social_override.get("schedule_note", npc.get("schedule_note", "")))
+            elif warning_active:
+                npc["schedule_note"] = f"{npc['name']} 看了眼天色，像是准备动身了。"
             else:
                 npc["schedule_note"] = self._schedule_note_for_npc(
                     npc,
@@ -9367,6 +10137,17 @@ class WorldEngine:
                 )
         for district in self.state["districts"]:
             district["traffic"] = self._traffic_for_district(district)
+
+    def _finalize_player_ap_action(
+        self,
+        message: str,
+        *,
+        trigger: str,
+        ap_reason: str,
+        rebuild_agent_prompts: bool = True,
+    ) -> ActionResult:
+        self._advance_to_current_anchor(trigger=trigger, ap_reason=ap_reason)
+        return ActionResult(message, self._snapshot_after_refresh(rebuild_agent_prompts=rebuild_agent_prompts))
 
     def _schedule_patrol_anchor(
         self,
@@ -9810,10 +10591,7 @@ class WorldEngine:
         return f"{house_state['title']} 里正有人停留，桌上账本和器具都还没收。"
 
     def _clock_label(self) -> str:
-        minutes = int(self.state.get("clock_minutes", 8 * 60))
-        hours = minutes // 60
-        mins = minutes % 60
-        return f"{hours:02d}:{mins:02d}"
+        return self._format_clock_label(self._normalized_clock_minutes())
 
     def _bootstrap_family(self, family: dict[str, Any]) -> None:
         total_holdings = sum(int(value) for value in family.get("stock_holdings", {}).values())
@@ -11159,6 +11937,7 @@ class WorldEngine:
                     "work_y": round(float(npc.get("work_y", npc.get("y", 0.0))), 1),
                     "social_radius": round(float(npc.get("social_radius", 180.0)), 1),
                     "activity": str(npc.get("activity", "")),
+                    "prepare_to_move": bool(npc.get("prepare_to_move", False)),
                     "home_state": str(npc.get("home_state", "away")),
                     "indoor_activity": str(npc.get("indoor_activity", "away")),
                     "schedule_note": str(npc.get("schedule_note", "")),
@@ -11388,6 +12167,9 @@ class WorldEngine:
         spun = copy.deepcopy(packet)
         truthfulness = float(truth_profile.get("truthfulness", 0.5))
         confidence = float(truth_profile.get("confidence", 0.5))
+        spun["authenticity"] = round(truthfulness, 3)
+        spun["reliability"] = round(confidence, 3)
+        spun["distortion"] = round(max(0.0, min(0.95, (1.0 - truthfulness) * 0.52 + (1.0 - confidence) * 0.18)), 3)
         if truthfulness < 0.32:
             strongest_stock = next(iter(spun.get("stocks_delta", {})), "")
             strongest_good = next(iter(spun.get("goods_delta", {})), "")
@@ -11396,10 +12178,12 @@ class WorldEngine:
             if strongest_good:
                 spun["goods_delta"][strongest_good] = round(float(spun["goods_delta"][strongest_good]) * -0.4, 3)
             spun["line"] = f"{npc.get('name', '那人')} 把 {topic.get('label', '这件事')} 说得很满，听着像在带方向。"
+            spun["fake_intel"] = True
         elif confidence < 0.42:
             spun["line"] = f"{npc.get('name', '那人')} 只肯递半句：{topic.get('summary', spun.get('line', '街头有风声。'))}"
             spun["goods_delta"] = {key: round(float(value) * 0.55, 3) for key, value in spun.get("goods_delta", {}).items()}
             spun["stocks_delta"] = {key: round(float(value) * 0.55, 3) for key, value in spun.get("stocks_delta", {}).items()}
+            spun["counter_intel"] = bool(spun.get("counter_intel", False)) or truthfulness < 0.46
         return spun
 
     def _describe_world_effects(self, intel: dict[str, Any], strength: float) -> str:
