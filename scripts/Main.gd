@@ -62,6 +62,8 @@ var toast_timer := Timer.new()
 
 var npc_views: Dictionary = {}
 var npc_spread_targets: Dictionary = {}
+var npc_debug_backend_count := 0
+var npc_debug_frontend_count := 0
 var interactables: Array = []
 var current_interactable: InteractableView = null
 var show_hearing_debug := false
@@ -140,6 +142,7 @@ var modal_is_conversation := false
 var compact_hud_label := RichTextLabel.new()
 var market_flash_label := RichTextLabel.new()
 var news_ticker_label := RichTextLabel.new()
+var npc_debug_label := RichTextLabel.new()
 var interaction_badge_label := Label.new()
 var house_entry_label := Label.new()
 var proactive_invite_panel := PanelContainer.new()
@@ -150,6 +153,7 @@ var inspect_badge := Label.new()
 var hud_badge := Label.new()
 var market_flash_panel_node: CanvasItem
 var news_ticker_panel_node: CanvasItem
+var npc_debug_panel_node: CanvasItem
 var exchange_terminal_panel := PanelContainer.new()
 var exchange_terminal_title := Label.new()
 var exchange_terminal_scroll := ScrollContainer.new()
@@ -420,6 +424,17 @@ func _build_ui() -> void:
 	news_ticker_label.add_theme_color_override("default_color", Color("f3e7c7"))
 	ticker_margin.add_child(news_ticker_label)
 	news_ticker_panel_node = ticker_margin.get_parent()
+
+	var npc_debug_margin := _make_overlay_card(Rect2(1188, 438, 394, 88))
+	npc_debug_label.bbcode_enabled = true
+	npc_debug_label.fit_content = true
+	npc_debug_label.scroll_active = false
+	npc_debug_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	npc_debug_label.custom_minimum_size = Vector2(366, 54)
+	npc_debug_label.add_theme_color_override("default_color", Color("f3e7c7"))
+	npc_debug_margin.add_child(npc_debug_label)
+	npc_debug_panel_node = npc_debug_margin.get_parent()
+	npc_debug_panel_node.visible = false
 
 	var exchange_style := StyleBoxFlat.new()
 	exchange_style.bg_color = Color(0.09, 0.12, 0.16, 0.9)
@@ -3172,6 +3187,7 @@ func _refresh_npcs() -> void:
 	)
 	var seen: Dictionary = {}
 	var occupied_backend_positions: Array = []
+	npc_debug_backend_count = 0
 	for data in npc_array:
 		var npc_id := str(data.get("id", ""))
 		if npc_id.is_empty():
@@ -3185,10 +3201,11 @@ func _refresh_npcs() -> void:
 		else:
 			view = npc_views[npc_id]
 		var view_data: Dictionary = data.duplicate(true)
+		var backend_base_pos := _coerce_npc_backend_position(Vector2(float(data.get("x", 0.0)), float(data.get("y", 0.0))))
 		var has_previous_backend_target := npc_spread_targets.has(npc_id)
 		var previous_backend_target: Vector2 = npc_spread_targets.get(npc_id, Vector2.ZERO)
 		var backend_pos := _spread_npc_backend_position(
-			_coerce_npc_backend_position(Vector2(float(data.get("x", 0.0)), float(data.get("y", 0.0)))),
+			backend_base_pos,
 			occupied_backend_positions,
 			npc_id,
 			previous_backend_target,
@@ -3198,13 +3215,33 @@ func _refresh_npcs() -> void:
 		npc_spread_targets[npc_id] = backend_pos
 		view_data["x"] = backend_pos.x * WORLD_VISUAL_SCALE
 		view_data["y"] = backend_pos.y * WORLD_VISUAL_SCALE
+		view_data["debug_backend_base_x"] = backend_base_pos.x * WORLD_VISUAL_SCALE
+		view_data["debug_backend_base_y"] = backend_base_pos.y * WORLD_VISUAL_SCALE
+		view_data["debug_spread_target_x"] = backend_pos.x * WORLD_VISUAL_SCALE
+		view_data["debug_spread_target_y"] = backend_pos.y * WORLD_VISUAL_SCALE
 		view_data["social_radius"] = float(data.get("social_radius", 180.0)) * WORLD_VISUAL_SCALE
 		view.apply_data(view_data, show_hearing_debug)
+		npc_debug_backend_count += 1
 	for npc_id in npc_views.keys():
 		if not seen.has(npc_id):
 			npc_views[npc_id].queue_free()
 			npc_views.erase(npc_id)
 			npc_spread_targets.erase(npc_id)
+	npc_debug_frontend_count = npc_views.size()
+	_refresh_npc_debug_overlay()
+
+
+func _refresh_npc_debug_overlay() -> void:
+	if not is_instance_valid(npc_debug_panel_node):
+		return
+	npc_debug_panel_node.visible = show_hearing_debug
+	if not show_hearing_debug:
+		npc_debug_label.text = ""
+		return
+	npc_debug_label.text = "[b]NPC 调试[/b]  前端实例 %s / 后端条目 %s\n[color=#e2a14b]橙圈[/color] 基准点  [color=#6fb6ff]蓝框[/color] 分散目标  [color=#7fdc88]绿叉[/color] home_position  [color=#ffffff]白点[/color] 当前渲染点" % [
+		npc_debug_frontend_count,
+		npc_debug_backend_count,
+	]
 
 
 func _update_goods(goods: Array, inventory: Dictionary) -> void:

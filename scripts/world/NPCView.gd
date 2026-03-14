@@ -35,6 +35,8 @@ var wobble_time := 0.0
 var blink_time := 0.0
 var home_position := Vector2.ZERO
 var target_home_position := Vector2.ZERO
+var debug_backend_base_position := Vector2.ZERO
+var debug_spread_target_position := Vector2.ZERO
 var movement_seed := 0.0
 var facing_sign := 1.0
 var rendered_facing := 1.0
@@ -128,7 +130,13 @@ func apply_data(data: Dictionary, debug_enabled: bool) -> void:
 	var previous_target := target_home_position
 	npc_data = data
 	show_hearing_debug = debug_enabled
-	target_home_position = _snap_world_position_to_walkable(Vector2(float(data.get("x", 0.0)), float(data.get("y", 0.0))))
+	var next_target := Vector2(float(data.get("debug_spread_target_x", data.get("x", 0.0))), float(data.get("debug_spread_target_y", data.get("y", 0.0))))
+	target_home_position = _snap_world_position_to_walkable(next_target)
+	debug_spread_target_position = target_home_position
+	debug_backend_base_position = Vector2(
+		float(data.get("debug_backend_base_x", target_home_position.x)),
+		float(data.get("debug_backend_base_y", target_home_position.y))
+	)
 	if previous_target == Vector2.ZERO and home_position == Vector2.ZERO:
 		home_position = target_home_position
 		position = target_home_position
@@ -562,7 +570,28 @@ func _draw() -> void:
 		draw_circle(Vector2(15, -28 + bob), 4.0, Color("c3b063"))
 		draw_circle(Vector2(15, -28 + bob), 2.0, Color("f3deb0"))
 	if show_hearing_debug:
+		_draw_movement_debug()
 		draw_arc(Vector2.ZERO, get_social_radius(), 0.0, TAU, 48, Color(0.92, 0.85, 0.61, 0.35), 1.5)
+
+
+func _draw_movement_debug() -> void:
+	var base_local := debug_backend_base_position - position
+	var spread_local := debug_spread_target_position - position
+	var home_local := home_position - position
+	draw_line(base_local, spread_local, Color(0.89, 0.63, 0.27, 0.92), 1.2)
+	draw_line(spread_local, home_local, Color(0.44, 0.73, 1.0, 0.92), 1.2)
+	draw_line(Vector2.ZERO, home_local, Color(1, 1, 1, 0.42), 1.0)
+	draw_circle(Vector2.ZERO, 2.2, Color(1, 1, 1, 0.92))
+	draw_arc(base_local, 4.0, 0.0, TAU, 18, Color(0.89, 0.63, 0.27, 0.96), 1.5)
+	var spread_rect := Rect2(spread_local - Vector2.ONE * 4.0, Vector2.ONE * 8.0)
+	draw_rect(spread_rect, Color(0.44, 0.73, 1.0, 0.16), true)
+	draw_rect(spread_rect, Color(0.44, 0.73, 1.0, 0.96), false, 1.4)
+	_draw_debug_cross(home_local, 4.2, Color(0.5, 0.86, 0.56, 0.96))
+
+
+func _draw_debug_cross(center: Vector2, radius: float, color_value: Color) -> void:
+	draw_line(center + Vector2(-radius, -radius), center + Vector2(radius, radius), color_value, 1.4)
+	draw_line(center + Vector2(-radius, radius), center + Vector2(radius, -radius), color_value, 1.4)
 
 
 func _draw_speech_tail(head_center: Vector2) -> void:
