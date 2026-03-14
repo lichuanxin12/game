@@ -10,6 +10,7 @@ const WorldStructureOverlay = preload("res://scripts/world/WorldStructureOverlay
 const HouseInteriorView = preload("res://scripts/world/HouseInterior.gd")
 const MiniMapView = preload("res://scripts/world/MiniMap.gd")
 const WorldLayout = preload("res://scripts/world/WorldLayout.gd")
+const WorldLore = preload("res://scripts/world/WorldLore.gd")
 
 const WORLD_RECT := WorldLayout.WORLD_RECT
 const WORLD_VISUAL_SCALE := 2.0
@@ -1350,6 +1351,63 @@ func _npc_brief_line(card: Dictionary) -> String:
 	return str(card.get("brief_history_summary", ""))
 
 
+func _current_story_day() -> int:
+	return clampi(int(last_snapshot.get("day", 1)) + visual_day_offset, 1, 3)
+
+
+func _add_action_panel_note(text: String, color_value: Color = Color("6c5538")) -> void:
+	if text.strip_edges().is_empty():
+		return
+	var note := Label.new()
+	note.text = "  %s" % text
+	note.add_theme_color_override("font_color", color_value)
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	action_panel.add_child(note)
+
+
+func _add_interactable_lore(node: InteractableView) -> void:
+	var lore := WorldLore.poi_doc_for_interactable(node.interaction_id, node.district, node.kind, node.title)
+	if lore.is_empty():
+		return
+	var lore_title := Label.new()
+	lore_title.text = "文档场景：%s [%s]" % [str(lore.get("label", node.title)), str(lore.get("zone", "POI"))]
+	lore_title.add_theme_font_size_override("font_size", 14)
+	lore_title.add_theme_color_override("font_color", Color("7b4026"))
+	action_panel.add_child(lore_title)
+	_add_action_panel_note(str(lore.get("summary", "")), Color("72563a"))
+	_add_action_panel_note(str(lore.get("hooks", "")), Color("5b6d46"))
+
+
+func _add_npc_lore_lines(npc_id: String, npc_name: String) -> void:
+	var lore := WorldLore.npc_doc_for_ref(npc_id, npc_name)
+	if lore.is_empty():
+		return
+	var lore_name := str(lore.get("name", npc_name))
+	var identity := str(lore.get("identity", ""))
+	_add_action_panel_note("文档映射：%s%s" % [lore_name, " · %s" % identity if not identity.is_empty() else ""], Color("6b4a2f"))
+	var route_outline := WorldLore.route_outline_for_ref(npc_id, npc_name)
+	if not route_outline.is_empty():
+		_add_action_panel_note("路线骨架：%s" % route_outline, Color("7a6448"))
+	var current_schedule := WorldLore.current_schedule_for_ref(npc_id, _current_story_day(), visual_clock_minutes, npc_name)
+	if not current_schedule.is_empty():
+		var slot_id := str(current_schedule.get("slot_id", ""))
+		_add_action_panel_note("当前时段：%s @ %s · %s" % [
+			str(current_schedule.get("time_range", "")),
+			WorldLore.slot_label(slot_id),
+			str(current_schedule.get("action", "")),
+		], Color("5a6d46"))
+		var schedule_poi: Dictionary = current_schedule.get("poi", {})
+		if not schedule_poi.is_empty():
+			_add_action_panel_note("对应 POI：%s [%s]" % [
+				str(schedule_poi.get("label", slot_id)),
+				str(schedule_poi.get("zone", "POI")),
+			], Color("6a5a43"))
+		_add_action_panel_note(str(current_schedule.get("detail", "")), Color("6c5538"))
+	var day3_note := str(lore.get("day3", ""))
+	if not day3_note.is_empty():
+		_add_action_panel_note("Day3：%s" % day3_note, Color("7b4d33"))
+
+
 func _refresh_interaction_badge() -> void:
 	if is_instance_valid(house_entry_panel_node):
 		house_entry_panel_node.visible = false
@@ -1587,6 +1645,7 @@ func _open_interactable_actions() -> void:
 		interact_label.add_theme_font_size_override("font_size", 16)
 		interact_label.add_theme_color_override("font_color", Color("5e3d24"))
 		action_panel.add_child(interact_label)
+		_add_interactable_lore(current_interactable)
 		_add_context_actions(current_interactable)
 
 	if not interior_mode:
@@ -1845,6 +1904,7 @@ func _add_nearby_npc_actions(current_district: String) -> void:
 				brief_label.add_theme_color_override("font_color", Color("5a6d46"))
 				brief_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 				action_panel.add_child(brief_label)
+		_add_npc_lore_lines(npc_id, npc_name)
 		_add_action_button("与 %s 交谈 [%s · %s]" % [npc_name, npc_role, relation_status], {
 			"action_type":"player_talk",
 			"district": current_district,
