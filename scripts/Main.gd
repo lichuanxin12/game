@@ -28,6 +28,13 @@ const NPC_AUTO_TALK_SECONDS := 12.0
 const NPC_AUTO_TALK_RADIUS := 112.0
 const DIRECT_TALK_RADIUS := 88.0
 const HOUSE_ENTRY_RADIUS := 64.0
+const NPC_WALL_CLEARANCE := 14.0
+const NPC_MIN_SEPARATION := 34.0
+const NPC_SPREAD_RADII := [0.0, 18.0, 28.0, 40.0, 54.0]
+const DEFAULT_START_HOUSE_ID := "slum_house"
+const DEFAULT_START_HOUSE_TITLE := "山坡租屋"
+const DEFAULT_START_HOUSE_DISTRICT := "贫民街"
+const DEFAULT_START_HOUSE_SUBTITLE := "床铺、火炉和储物箱都在里面。"
 const BACKEND_RETRY_MSEC := 5000
 const BACKEND_HEALTHCHECK_MSEC := 1600
 const PLAYER_TALK_TIMEOUT_MSEC := 18000
@@ -53,6 +60,7 @@ var ai_pulse_timer := Timer.new()
 var toast_timer := Timer.new()
 
 var npc_views: Dictionary = {}
+var npc_spread_targets: Dictionary = {}
 var interactables: Array = []
 var current_interactable: InteractableView = null
 var show_hearing_debug := false
@@ -208,6 +216,7 @@ func _ready() -> void:
 	GameState.toast_added.connect(_enqueue_toast)
 	UiRouter.modal_requested.connect(_on_modal_requested)
 	UiRouter.guide_updated.connect(_on_guide_updated)
+	_enter_default_spawn_house()
 
 	poll_timer.wait_time = 1.6
 	poll_timer.timeout.connect(_poll_world_state)
@@ -2611,6 +2620,8 @@ func _on_api_response(tag: String, data: Dictionary) -> void:
 			dialogue_payload = data.get("world_state", {}).get("last_dialogue", {})
 	if data.has("world_state"):
 		GameState.apply_snapshot(data["world_state"])
+		if tag == "reset_world":
+			_enter_default_spawn_house()
 	if tag == "player_talk":
 		var dialogue: Dictionary = dialogue_payload
 		pending_dialogue_request = {}
@@ -3155,7 +3166,11 @@ func _load_music_stream(path: String) -> AudioStream:
 
 func _refresh_npcs() -> void:
 	var npc_array: Array = GameState.get_npcs()
+	npc_array.sort_custom(func(a, b):
+		return str(a.get("id", "")) < str(b.get("id", ""))
+	)
 	var seen: Dictionary = {}
+	var occupied_backend_positions: Array = []
 	for data in npc_array:
 		var npc_id := str(data.get("id", ""))
 		if npc_id.is_empty():
@@ -3169,7 +3184,17 @@ func _refresh_npcs() -> void:
 		else:
 			view = npc_views[npc_id]
 		var view_data: Dictionary = data.duplicate(true)
-		var backend_pos := _coerce_npc_backend_position(Vector2(float(data.get("x", 0.0)), float(data.get("y", 0.0))))
+		var has_previous_backend_target := npc_spread_targets.has(npc_id)
+		var previous_backend_target: Vector2 = npc_spread_targets.get(npc_id, Vector2.ZERO)
+		var backend_pos := _spread_npc_backend_position(
+			_coerce_npc_backend_position(Vector2(float(data.get("x", 0.0)), float(data.get("y", 0.0)))),
+			occupied_backend_positions,
+			npc_id,
+			previous_backend_target,
+			has_previous_backend_target
+		)
+		occupied_backend_positions.append(backend_pos)
+		npc_spread_targets[npc_id] = backend_pos
 		view_data["x"] = backend_pos.x * WORLD_VISUAL_SCALE
 		view_data["y"] = backend_pos.y * WORLD_VISUAL_SCALE
 		view_data["social_radius"] = float(data.get("social_radius", 180.0)) * WORLD_VISUAL_SCALE
@@ -3178,6 +3203,7 @@ func _refresh_npcs() -> void:
 		if not seen.has(npc_id):
 			npc_views[npc_id].queue_free()
 			npc_views.erase(npc_id)
+			npc_spread_targets.erase(npc_id)
 
 
 func _update_goods(goods: Array, inventory: Dictionary) -> void:
@@ -3965,7 +3991,44 @@ func _coerce_npc_backend_position(pos: Vector2) -> Vector2:
 		clampf(pos.x, WORLD_RECT.position.x + 6.0, WORLD_RECT.end.x - 6.0),
 		clampf(pos.y, WORLD_RECT.position.y + 6.0, WORLD_RECT.end.y - 6.0)
 	)
-	return WorldLayout.snap_to_walkable(clamped)
+	return WorldLayout.snap_to_walkable_with_clearance(clamped, NPC_WALL_CLEARANCE)
+
+
+func _spread_npc_backend_position(base_pos: Vector2, occupied_positions: Array, npc_id: String, previous_target: Vector2 = Vector2.ZERO, has_previous_target: bool = false) -> Vector2:
+	if occupied_positions.is_empty():
+		return base_pos
+	var best_pos := base_pos
+	var best_score := INF
+	var angle_offset := _npc_spread_angle_offset(npc_id)
+	for radius_value in NPC_SPREAD_RADII:
+		var radius := float(radius_value)
+		var steps := 1 if radius <= 0.01 else 12
+		for step in range(steps):
+			var angle := angle_offset + TAU * float(step) / float(steps)
+			var offset := Vector2.ZERO if radius <= 0.01 else Vector2.RIGHT.rotated(angle) * radius
+			var candidate := _coerce_npc_backend_position(base_pos + offset)
+			var min_distance := INF
+			for occupied in occupied_positions:
+				var occupied_pos: Vector2 = occupied
+				min_distance = min(min_distance, candidate.distance_to(occupied_pos))
+			var overlap_penalty := maxf(0.0, NPC_MIN_SEPARATION - min_distance)
+			var stability_penalty := 0.0
+			if has_previous_target:
+				stability_penalty = candidate.distance_to(previous_target) * 0.45
+			var score := overlap_penalty * 1000.0 + candidate.distance_to(base_pos) + stability_penalty
+			if score < best_score:
+				best_score = score
+				best_pos = candidate
+			if overlap_penalty <= 0.01:
+				return candidate
+	return best_pos
+
+
+func _npc_spread_angle_offset(npc_id: String) -> float:
+	var total := 0
+	for value in npc_id.to_utf8_buffer():
+		total += int(value)
+	return fposmod(float(total) * 0.61803398875, 1.0) * TAU
 
 
 func _scaled_district_rects() -> Dictionary:
@@ -4065,6 +4128,20 @@ func _set_interior_mode(enabled: bool, house_data: Dictionary = {}) -> void:
 		current_interactable = null
 		GameState.add_toast("你回到了街上。")
 	_apply_visibility_modes()
+
+
+func _enter_default_spawn_house() -> void:
+	var door_position := WorldLayout.house_door_for_id(DEFAULT_START_HOUSE_ID)
+	player.position = _to_world_position(WorldLayout.snap_to_walkable(door_position))
+	world_camera.position = player.position
+	_set_interior_mode(true, {
+		"id": DEFAULT_START_HOUSE_ID,
+		"state_house_id": DEFAULT_START_HOUSE_ID,
+		"action_house_id": DEFAULT_START_HOUSE_ID,
+		"title": DEFAULT_START_HOUSE_TITLE,
+		"subtitle": DEFAULT_START_HOUSE_SUBTITLE,
+		"district": DEFAULT_START_HOUSE_DISTRICT
+	})
 
 
 func _current_house_action_payload() -> Dictionary:

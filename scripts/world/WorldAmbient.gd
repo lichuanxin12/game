@@ -5,7 +5,7 @@ const WorldLayout = preload("res://scripts/world/WorldLayout.gd")
 const REDRAW_INTERVAL := 0.16
 const WORLD_RECT := WorldLayout.WORLD_RECT
 const DISTRICT_RECTS := WorldLayout.DISTRICT_RECTS
-const HOUSE_IDS := ["slum_house", "dock_house", "factory_house", "exchange_house"]
+const HOUSE_IDS := ["slum_house", "factory_house", "exchange_house"]
 
 var time_passed := 0.0
 var time_period := "day"
@@ -215,8 +215,6 @@ func _district_color(district_name: String) -> Color:
 
 func _house_color(house_id: String) -> Color:
 	match house_id:
-		"dock_house":
-			return Color(0.76, 0.9, 0.98, 1.0)
 		"factory_house":
 			return Color(0.96, 0.56, 0.24, 1.0)
 		"exchange_house":

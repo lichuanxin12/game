@@ -48,22 +48,6 @@
     "indoor_y": 1478.0
   },
   {
-    "id": "dock_house",
-    "title": "石桥住屋",
-    "district": "港口",
-    "subregion_id": "stonebridge_quarter",
-    "scene_id": "stonebridge_quarter",
-    "entry_spawn_id": "bridge_square",
-    "class": "dock",
-    "capacity": 3,
-    "anchor_x": 860.0,
-    "anchor_y": 720.0,
-    "door_x": 860.0,
-    "door_y": 720.0,
-    "indoor_x": 842.0,
-    "indoor_y": 742.0
-  },
-  {
     "id": "canal_flat",
     "title": "运河小屋",
     "district": "港口",

@@ -29,14 +29,14 @@ HOUSE_DEFS: dict[str, dict[str, str]] = {
         "anchor_y": "560.0",
     },
     "港口": {
-        "id": "dock_house",
-        "title": "石桥住屋",
+        "id": "canal_flat",
+        "title": "运河小屋",
         "class": "dock",
         "district": "港口",
-        "scene_id": "stonebridge_quarter",
-        "entry_spawn_id": "bridge_square",
-        "anchor_x": "860.0",
-        "anchor_y": "720.0",
+        "scene_id": "canal_harbor",
+        "entry_spawn_id": "canal_steps",
+        "anchor_x": "1206.0",
+        "anchor_y": "1062.0",
     },
     "工厂区": {
         "id": "factory_house",
@@ -91,7 +91,7 @@ COLLECTIVE_GATHER_POINTS: dict[str, dict[str, dict[str, Any]]] = {
         "meeting": {"location_id": "harbor_broker", "title": "运河耳报", "subregion_id": "canal_harbor", "subregion_name": "运河码头", "x": 1260.0, "y": 1080.0},
         "strike": {"location_id": "dock_labor", "title": "船坞工牌", "subregion_id": "shipyard_workshop", "subregion_name": "船坞工坊", "x": 1430.0, "y": 1540.0},
         "rally": {"location_id": "bridge_notice", "title": "石桥留言牌", "subregion_id": "canal_harbor", "subregion_name": "运河码头", "x": 980.0, "y": 1000.0},
-        "party": {"location_id": "dock_house", "title": "石桥住屋", "subregion_id": "stonebridge_quarter", "subregion_name": "石桥街口", "x": 860.0, "y": 720.0},
+        "party": {"location_id": "bar_8", "title": "酒吧", "subregion_id": "stonebridge_quarter", "subregion_name": "石桥街口", "x": 583.0, "y": 1100.0},
     },
     "工厂区": {
         "meeting": {"location_id": "rumor_post", "title": "货场小报", "subregion_id": "stoneyard_workcamp", "subregion_name": "石料工地", "x": 2520.0, "y": 1450.0},
@@ -9028,6 +9028,32 @@ class WorldEngine:
             self._apply_npc_schedule()
             remaining -= step
 
+    def _roll_to_next_day(self, trigger: str = "realtime") -> None:
+        previous_clock = int(self.state.get("clock_minutes", 8 * 60))
+        self._run_livelihood_tick(trigger)
+        self._settle_company_operations(trigger)
+        self.state["day"] += 1
+        self.state["clock_minutes"] = 6 * 60 + self.random.randint(0, 45)
+        self._apply_clock_state()
+        overnight_minutes = max(1, (24 * 60 - previous_clock) + int(self.state.get("clock_minutes", 6 * 60)))
+        self._apply_collective_followups(overnight_minutes)
+        self._decay_district_signals()
+        event = self._pick_event_for_day()
+        self.state["pending_events"] = [event]
+        self._apply_macro_shift(event)
+        self._apply_goods_shift(event)
+        self._apply_stock_shift(event)
+        self._apply_family_shift(event)
+        self._apply_district_shift(event)
+        self._apply_institution_actions(trigger)
+        self._append_news_for_event(event)
+        self.state["last_day_end_at"] = self._now_label()
+        self.state["demo_metrics"]["days_ended"] = int(self.state["demo_metrics"].get("days_ended", 0)) + 1
+        if trigger != "realtime":
+            self._generate_ai_pulse(trigger="end_day")
+        self._apply_npc_schedule()
+        self._refresh_derived_views()
+
     def _apply_clock_state(self) -> None:
         minutes = int(self.state.get("clock_minutes", 8 * 60))
         weather = self._update_weather(minutes)
@@ -9699,7 +9725,6 @@ class WorldEngine:
         house_id = str(house_state.get("id", "slum_house"))
         curve_profiles = {
             "slum_house": {"start": 6 * 60 + 2, "end": 7 * 60 + 26, "power": 1.4, "curve": "warm_fast"},
-            "dock_house": {"start": 6 * 60 + 8, "end": 7 * 60 + 56, "power": 0.88, "curve": "mist_long"},
             "factory_house": {"start": 5 * 60 + 58, "end": 7 * 60 + 44, "power": 1.12, "curve": "ember_pulse"},
             "exchange_house": {"start": 6 * 60 + 18, "end": 8 * 60 + 18, "power": 0.72, "curve": "gold_linger"},
         }

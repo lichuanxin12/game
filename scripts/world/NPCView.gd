@@ -1,11 +1,16 @@
 extends Node2D
 class_name NPCView
 
+const WorldLayout = preload("res://scripts/world/WorldLayout.gd")
 const BODY_OUTLINE := Color("221710")
 const SPEECH_BUBBLE_TEXTURE_PATH := "res://assets/vendor/opengameart/pixel_speech_bubbles/Sprite Sheet.png"
 const PORTRAIT_BASE_PATH := "res://assets/generated/portrait_people"
 const SPEECH_BUBBLE_FRAME := Vector2i(32, 32)
 const SPEECH_BUBBLE_STEP := 34
+const WORLD_VISUAL_SCALE := 2.0
+const MOVE_SPEED := 120.0
+const WALL_CLEARANCE := 14.0
+const RENDER_CLEARANCE := 8.0
 const ROLE_PROP_ICON_PATHS := {
 	"paper": "res://assets/vendor/opengameart/496_RPG_icons/I_Scroll.png",
 	"tool": "res://assets/vendor/opengameart/496_RPG_icons/S_Axe01.png",
@@ -123,7 +128,7 @@ func apply_data(data: Dictionary, debug_enabled: bool) -> void:
 	var previous_target := target_home_position
 	npc_data = data
 	show_hearing_debug = debug_enabled
-	target_home_position = Vector2(float(data.get("x", 0.0)), float(data.get("y", 0.0)))
+	target_home_position = _snap_world_position_to_walkable(Vector2(float(data.get("x", 0.0)), float(data.get("y", 0.0))))
 	if previous_target == Vector2.ZERO and home_position == Vector2.ZERO:
 		home_position = target_home_position
 		position = target_home_position
@@ -327,30 +332,12 @@ func _process(delta: float) -> void:
 	wobble_time += delta
 	blink_time += delta * (0.82 + movement_seed * 0.02 + float(visual_profile.get("blink_bias", 0.0)))
 	var previous_home := home_position
-	var social_travel_scale := 1.0
-	match social_role:
-		"slowpass":
-			social_travel_scale = 0.52 + (1.0 - clampf(social_intensity, 0.0, 1.0)) * 0.18
-		"bystand":
-			social_travel_scale = 0.72
-		"glance":
-			social_travel_scale = 0.82
-		"pause":
-			social_travel_scale = 0.4
-	match emotion_role:
-		"hurry":
-			social_travel_scale *= 1.26 + clampf(emotion_intensity, 0.0, 1.0) * 0.16
-		"startled":
-			social_travel_scale *= 0.82
-	if linger_timer > 0.0:
-		social_travel_scale *= 0.9 + linger_intensity * 0.12
 	var desired_home := target_home_position
 	if linger_timer > 0.0:
 		desired_home = linger_anchor + linger_offset
-	home_position = home_position.lerp(
-		desired_home,
-		min(delta * (float(visual_profile.get("travel_rate", 2.4)) + float(visual_profile.get("pace", 0.0))) * social_travel_scale * 0.62, 1.0)
-	)
+	desired_home = _snap_world_position_to_walkable(desired_home)
+	var next_home := home_position.move_toward(desired_home, MOVE_SPEED * delta)
+	home_position = next_home if _is_world_position_walkable(next_home, WALL_CLEARANCE) else _snap_world_position_to_walkable(next_home)
 	var velocity := home_position - previous_home
 	var wants_walk := velocity.length() > 0.3 or desired_home.distance_to(home_position) > 3.2
 	walk_blend = move_toward(walk_blend, 1.0 if wants_walk else 0.0, delta * float(visual_profile.get("walk_blend_rate", 4.0)))
@@ -370,7 +357,8 @@ func _process(delta: float) -> void:
 		sin(wobble_time * (1.2 + float(visual_profile.get("idle_rate", 0.0))) + posture_phase) * (1.8 + float(visual_profile.get("restless", 0.0)) * 0.6),
 		cos(wobble_time * (1.05 + float(visual_profile.get("idle_rate", 0.0)) * 0.6) + movement_seed * 1.4 + posture_phase) * (0.9 + head_bob_bias * 0.25)
 	) * (1.0 - walk_blend)
-	position = home_position + idle_drift
+	var rendered_position := home_position + idle_drift
+	position = rendered_position if _is_world_position_walkable(rendered_position, RENDER_CLEARANCE) else home_position
 
 	var desired_head_turn := sin(wobble_time * 0.72 + posture_phase) * (0.14 + float(visual_profile.get("look_bias", 0.0)) * 0.03) * (1.0 - walk_blend)
 	if observer_attention > 0.01:
@@ -1598,6 +1586,15 @@ func _portrait_paths_for_id(npc_id: String) -> Dictionary:
 		"idle_path": idle_path,
 		"move_path": move_path,
 	}
+
+
+func _snap_world_position_to_walkable(world_pos: Vector2) -> Vector2:
+	var backend_pos := world_pos / WORLD_VISUAL_SCALE
+	return WorldLayout.snap_to_walkable_with_clearance(backend_pos, WALL_CLEARANCE) * WORLD_VISUAL_SCALE
+
+
+func _is_world_position_walkable(world_pos: Vector2, clearance: float = 0.0) -> bool:
+	return WorldLayout.is_walkable_point_with_clearance(world_pos / WORLD_VISUAL_SCALE, clearance)
 
 
 func _direction_name_for_vector(value: Vector2) -> String:

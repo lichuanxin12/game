@@ -91,7 +91,6 @@ const STREET_LAMPS := [
 
 const HOUSE_DOORS := {
 	"slum_house": Vector2(548, 452),
-	"dock_house": Vector2(860, 720),
 	"factory_house": Vector2(2240, 1120),
 	"exchange_house": Vector2(1370, 804),
 	"news_center_1": Vector2(2096, 448),
@@ -199,7 +198,6 @@ const INTERACTABLES := [
 	{"id": "food_market_3", "kind": "house", "title": "食品市场", "district": "港口", "subtitle": "靠近门口后按 F 进入房间。", "subregion_id": "shipyard_workshop", "x": 428, "y": 1600},
 	{"id": "dock_labor", "kind": "work", "title": "船坞工牌", "district": "港口", "subtitle": "搬箱、修船和装卸都在这里领工", "subregion_id": "shipyard_workshop", "x": 1430, "y": 1540},
 	{"id": "harbor_broker", "kind": "info", "title": "运河耳报", "district": "港口", "subtitle": "花点钱打听航运、热货和谁在抢仓位", "subregion_id": "canal_harbor", "x": 1260, "y": 1080},
-	{"id": "dock_house", "kind": "house", "title": "石桥住屋", "district": "港口", "subtitle": "潮木、鱼腥和炉火都留在屋里", "subregion_id": "stonebridge_quarter", "x": 860, "y": 720},
 	{"id": "canal_market", "kind": "goods", "title": "桥头货摊", "district": "港口", "subtitle": "沿河短线消息和新鲜货单都在这儿", "subregion_id": "shipyard_workshop", "x": 970, "y": 1510},
 	{"id": "bridge_notice", "kind": "tasks", "title": "石桥留言牌", "district": "港口", "subtitle": "跑腿、接货和找人从桥头开始", "subregion_id": "canal_harbor", "x": 980, "y": 1000},
 	{"id": "factory_2", "kind": "house", "title": "工厂", "district": "工厂区", "subtitle": "靠近门口后按 F 进入房间。", "subregion_id": "watermill_yard", "x": 2240, "y": 1120},
@@ -284,6 +282,27 @@ static func is_walkable_point(pos: Vector2) -> bool:
 		if rect.has_point(pos):
 			return true
 	return false
+
+
+static func is_walkable_point_with_clearance(pos: Vector2, clearance: float) -> bool:
+	if not is_walkable_point(pos):
+		return false
+	if clearance <= 0.0:
+		return true
+	for radius in [clearance * 0.5, clearance]:
+		for direction in [
+			Vector2.RIGHT,
+			Vector2.LEFT,
+			Vector2.UP,
+			Vector2.DOWN,
+			Vector2(0.70710678, 0.70710678),
+			Vector2(-0.70710678, 0.70710678),
+			Vector2(0.70710678, -0.70710678),
+			Vector2(-0.70710678, -0.70710678),
+		]:
+			if not is_walkable_point(pos + direction * radius):
+				return false
+	return true
 
 
 static func snap_to_walkable(pos: Vector2) -> Vector2:
@@ -378,6 +397,31 @@ static func _snap_to_road_mask(pos: Vector2) -> Vector2:
 				fallback_distance = distance
 				fallback_best = sample
 	return fallback_best
+
+
+static func snap_to_walkable_with_clearance(pos: Vector2, clearance: float) -> Vector2:
+	var candidate := snap_to_walkable(pos)
+	if is_walkable_point_with_clearance(candidate, clearance):
+		return candidate
+	var best_point := candidate
+	var best_score := INF
+	var max_radius := int(maxf(clearance * 4.0, 24.0))
+	for radius in range(0, max_radius + 1, 6):
+		var sample_count := 16 if radius <= 18 else 24
+		for index in range(sample_count):
+			var angle := TAU * float(index) / float(sample_count)
+			var sample := candidate + Vector2(cos(angle), sin(angle)) * float(radius)
+			if not WORLD_RECT.has_point(sample):
+				continue
+			if not is_walkable_point_with_clearance(sample, clearance):
+				continue
+			var score := pos.distance_squared_to(sample)
+			if score < best_score:
+				best_score = score
+				best_point = sample
+		if best_score < INF:
+			return best_point
+	return candidate
 
 
 static func water_areas() -> Array:
